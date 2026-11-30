@@ -1,6 +1,6 @@
 {
  "source": "TPEX",
- "updated_at": "2026-11-27",
+ "updated_at": "2026-11-30",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -89255,6 +89255,24 @@
    "pre_close": 90.7,
    "ref_price": 86.7,
    "value": 4.0,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/01",
+   "sid": "00986B",
+   "name": "FT金融債10+",
+   "pre_close": 9.7,
+   "ref_price": 9.68,
+   "value": 0.02,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/01",
+   "sid": "4735",
+   "name": "豪展",
+   "pre_close": 34.35,
+   "ref_price": 33.85,
+   "value": 0.5,
    "type": "除息"
   }
  ]
