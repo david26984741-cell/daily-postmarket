@@ -116475,6 +116475,52 @@
      "scope": "所有契約"
     }
    ]
+  },
+  "2026/12/01": {
+   "code": "TX",
+   "name": "臺股期貨(TX+MTX/4+TMF/20)",
+   "rows": [
+    {
+     "month": "202612",
+     "type": "0",
+     "top5_buy": 101107,
+     "top5_sell": 64437,
+     "top10_buy": 112520,
+     "top10_sell": 95640,
+     "market_oi": 138108,
+     "scope": "當月"
+    },
+    {
+     "month": "202612",
+     "type": "1",
+     "top5_buy": 101107,
+     "top5_sell": 64437,
+     "top10_buy": 109235,
+     "top10_sell": 95640,
+     "market_oi": 138108,
+     "scope": "當月"
+    },
+    {
+     "month": "999999",
+     "type": "0",
+     "top5_buy": 101238,
+     "top5_sell": 66317,
+     "top10_buy": 114348,
+     "top10_sell": 97697,
+     "market_oi": 142343,
+     "scope": "所有契約"
+    },
+    {
+     "month": "999999",
+     "type": "1",
+     "top5_buy": 101238,
+     "top5_sell": 66317,
+     "top10_buy": 111063,
+     "top10_sell": 97697,
+     "market_oi": 142343,
+     "scope": "所有契約"
+    }
+   ]
   }
  }
 }
