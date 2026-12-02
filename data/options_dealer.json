@@ -16503,6 +16503,26 @@
     "diff_oi_amt": 90438,
     "identity": "自營商"
    }
+  },
+  "2026/12/02": {
+   "call": {
+    "buy_oi_lots": 30126,
+    "buy_oi_amt": 1374234,
+    "sell_oi_lots": 23895,
+    "sell_oi_amt": 763075,
+    "diff_oi_lots": 6231,
+    "diff_oi_amt": 611159,
+    "identity": "自營商"
+   },
+   "put": {
+    "buy_oi_lots": 16230,
+    "buy_oi_amt": 740103,
+    "sell_oi_lots": 19736,
+    "sell_oi_amt": 616432,
+    "diff_oi_lots": -3506,
+    "diff_oi_amt": 123671,
+    "identity": "自營商"
+   }
   }
  }
 }
