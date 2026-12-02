@@ -1,6 +1,6 @@
 {
  "source": "TPEX",
- "updated_at": "2026-11-30",
+ "updated_at": "2026-12-02",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -89273,6 +89273,24 @@
    "pre_close": 34.35,
    "ref_price": 33.85,
    "value": 0.5,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/02",
+   "sid": "00950B",
+   "name": "凱基A級公司債",
+   "pre_close": 13.83,
+   "ref_price": 13.77,
+   "value": 0.063,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/02",
+   "sid": "00966B",
+   "name": "統一ESG投等債15+",
+   "pre_close": 13.52,
+   "ref_price": 13.45,
+   "value": 0.068,
    "type": "除息"
   }
  ]
