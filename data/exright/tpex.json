@@ -1,6 +1,6 @@
 {
  "source": "TPEX",
- "updated_at": "2026-12-02",
+ "updated_at": "2026-12-03",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -89291,6 +89291,51 @@
    "pre_close": 13.52,
    "ref_price": 13.45,
    "value": 0.068,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/03",
+   "sid": "00959B",
+   "name": "大華投等美債15Y+",
+   "pre_close": 9.01,
+   "ref_price": 8.96,
+   "value": 0.048,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/03",
+   "sid": "00983B",
+   "name": "大華優利美公債20",
+   "pre_close": 15.3,
+   "ref_price": 15.24,
+   "value": 0.063,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/03",
+   "sid": "00984B",
+   "name": "大華優利美A債15",
+   "pre_close": 15.84,
+   "ref_price": 15.76,
+   "value": 0.081,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/03",
+   "sid": "6160",
+   "name": "欣技",
+   "pre_close": 10.15,
+   "ref_price": 10.13,
+   "value": 0.020758,
+   "type": "除權"
+  },
+  {
+   "date": "2026/12/04",
+   "sid": "4749",
+   "name": "新應材",
+   "pre_close": 702.0,
+   "ref_price": 697.5,
+   "value": 4.5,
    "type": "除息"
   }
  ]

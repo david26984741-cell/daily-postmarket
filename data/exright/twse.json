@@ -1,6 +1,6 @@
 {
  "source": "TWSE",
- "updated_at": "2026-12-02",
+ "updated_at": "2026-12-03",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -100658,6 +100658,78 @@
    "pre_close": 7.24,
    "ref_price": 7.1,
    "value": 0.138,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/03",
+   "sid": "00946",
+   "name": "群益科技高息成長",
+   "pre_close": 13.02,
+   "ref_price": 12.96,
+   "value": 0.058,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/03",
+   "sid": "00953B",
+   "name": "群益優選非投等債",
+   "pre_close": 9.66,
+   "ref_price": 9.59,
+   "value": 0.067,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/03",
+   "sid": "00985B",
+   "name": "群益ESG投等債0-5",
+   "pre_close": 10.39,
+   "ref_price": 10.33,
+   "value": 0.053,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/03",
+   "sid": "020038",
+   "name": "元大ESG配息N",
+   "pre_close": 13.53,
+   "ref_price": 13.03,
+   "value": 0.491,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/03",
+   "sid": "1437",
+   "name": "勤益控",
+   "pre_close": 30.05,
+   "ref_price": 29.42,
+   "value": 0.624652,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/04",
+   "sid": "2345",
+   "name": "智邦",
+   "pre_close": 1720.0,
+   "ref_price": 1711.19,
+   "value": 8.807286,
+   "type": "權"
+  },
+  {
+   "date": "2026/12/04",
+   "sid": "3701",
+   "name": "大眾控",
+   "pre_close": 66.8,
+   "ref_price": 66.6,
+   "value": 0.199892,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/04",
+   "sid": "7780",
+   "name": "大研生醫*",
+   "pre_close": 14.35,
+   "ref_price": 14.2,
+   "value": 0.141372,
    "type": "息"
   }
  ]
