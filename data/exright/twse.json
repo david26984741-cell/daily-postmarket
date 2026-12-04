@@ -1,6 +1,6 @@
 {
  "source": "TWSE",
- "updated_at": "2026-12-03",
+ "updated_at": "2026-12-04",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -100731,6 +100731,15 @@
    "ref_price": 14.2,
    "value": 0.141372,
    "type": "息"
+  },
+  {
+   "date": "2026/12/07",
+   "sid": "2646",
+   "name": "星宇航空",
+   "pre_close": 18.95,
+   "ref_price": 18.63,
+   "value": 0.312809,
+   "type": "權"
   }
  ]
 }
