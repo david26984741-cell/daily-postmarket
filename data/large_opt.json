@@ -289221,6 +289221,120 @@
      "market_oi": 80475
     }
    ]
+  },
+  "2026/12/04": {
+   "call": [
+    {
+     "month": "666666",
+     "type": "0",
+     "top5_buy": 22722,
+     "top5_sell": 27613,
+     "top10_buy": 25654,
+     "top10_sell": 29477,
+     "market_oi": 34419
+    },
+    {
+     "month": "666666",
+     "type": "1",
+     "top5_buy": 12571,
+     "top5_sell": 18864,
+     "top10_buy": 12571,
+     "top10_sell": 19950,
+     "market_oi": 34419
+    },
+    {
+     "month": "202612",
+     "type": "0",
+     "top5_buy": 14147,
+     "top5_sell": 13584,
+     "top10_buy": 18087,
+     "top10_sell": 19104,
+     "market_oi": 35584
+    },
+    {
+     "month": "202612",
+     "type": "1",
+     "top5_buy": 3501,
+     "top5_sell": 2655,
+     "top10_buy": 6887,
+     "top10_sell": 7014,
+     "market_oi": 35584
+    },
+    {
+     "month": "999999",
+     "type": "0",
+     "top5_buy": 35174,
+     "top5_sell": 41282,
+     "top10_buy": 46569,
+     "top10_sell": 53539,
+     "market_oi": 84482
+    },
+    {
+     "month": "999999",
+     "type": "1",
+     "top5_buy": 19036,
+     "top5_sell": 25554,
+     "top10_buy": 25411,
+     "top10_sell": 30324,
+     "market_oi": 84482
+    }
+   ],
+   "put": [
+    {
+     "month": "666666",
+     "type": "0",
+     "top5_buy": 5952,
+     "top5_sell": 4096,
+     "top10_buy": 6668,
+     "top10_sell": 4796,
+     "market_oi": 10367
+    },
+    {
+     "month": "666666",
+     "type": "1",
+     "top5_buy": 965,
+     "top5_sell": 1353,
+     "top10_buy": 1092,
+     "top10_sell": 1353,
+     "market_oi": 10367
+    },
+    {
+     "month": "202612",
+     "type": "0",
+     "top5_buy": 13594,
+     "top5_sell": 13479,
+     "top10_buy": 17232,
+     "top10_sell": 17203,
+     "market_oi": 32670
+    },
+    {
+     "month": "202612",
+     "type": "1",
+     "top5_buy": 4952,
+     "top5_sell": 6139,
+     "top10_buy": 6267,
+     "top10_sell": 8126,
+     "market_oi": 32670
+    },
+    {
+     "month": "999999",
+     "type": "0",
+     "top5_buy": 20168,
+     "top5_sell": 19553,
+     "top10_buy": 25885,
+     "top10_sell": 24413,
+     "market_oi": 48919
+    },
+    {
+     "month": "999999",
+     "type": "1",
+     "top5_buy": 5706,
+     "top5_sell": 8561,
+     "top10_buy": 9060,
+     "top10_sell": 11100,
+     "market_oi": 48919
+    }
+   ]
   }
  }
 }
