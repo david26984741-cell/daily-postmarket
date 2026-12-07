@@ -1,6 +1,6 @@
 {
  "source": "TWSE",
- "updated_at": "2026-12-04",
+ "updated_at": "2026-12-07",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -100740,6 +100740,42 @@
    "ref_price": 18.63,
    "value": 0.312809,
    "type": "權"
+  },
+  {
+   "date": "2026/12/08",
+   "sid": "00400A",
+   "name": "主動國泰動能高息",
+   "pre_close": 11.0,
+   "ref_price": 10.94,
+   "value": 0.06,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/08",
+   "sid": "4414",
+   "name": "如興",
+   "pre_close": 6.5,
+   "ref_price": 6.49,
+   "value": 0.00915,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/08",
+   "sid": "4912",
+   "name": "聯德控股-KY",
+   "pre_close": 80.3,
+   "ref_price": 79.3,
+   "value": 1.0,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/08",
+   "sid": "6277",
+   "name": "宏正",
+   "pre_close": 69.7,
+   "ref_price": 67.4,
+   "value": 2.3,
+   "type": "息"
   }
  ]
 }
