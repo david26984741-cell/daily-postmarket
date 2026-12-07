@@ -106514,6 +106514,48 @@
     "market_oi": 9429,
     "scope": "所有契約"
    }
+  ],
+  "2026/12/07": [
+   {
+    "month": "202612",
+    "type": "0",
+    "top5_buy": 8219,
+    "top5_sell": 8066,
+    "top10_buy": 8627,
+    "top10_sell": 8624,
+    "market_oi": 8791,
+    "scope": "當月"
+   },
+   {
+    "month": "202612",
+    "type": "1",
+    "top5_buy": 8219,
+    "top5_sell": 8066,
+    "top10_buy": 8565,
+    "top10_sell": 8334,
+    "market_oi": 8791,
+    "scope": "當月"
+   },
+   {
+    "month": "999999",
+    "type": "0",
+    "top5_buy": 8295,
+    "top5_sell": 8079,
+    "top10_buy": 8714,
+    "top10_sell": 8645,
+    "market_oi": 8908,
+    "scope": "所有契約"
+   },
+   {
+    "month": "999999",
+    "type": "1",
+    "top5_buy": 8295,
+    "top5_sell": 8079,
+    "top10_buy": 8652,
+    "top10_sell": 8400,
+    "market_oi": 8908,
+    "scope": "所有契約"
+   }
   ]
  }
 }
