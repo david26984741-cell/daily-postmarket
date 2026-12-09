@@ -1,6 +1,6 @@
 {
  "source": "TWSE",
- "updated_at": "2026-12-08",
+ "updated_at": "2026-12-09",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -100776,6 +100776,42 @@
    "ref_price": 67.4,
    "value": 2.3,
    "type": "息"
+  },
+  {
+   "date": "2026/12/10",
+   "sid": "00940",
+   "name": "元大台灣價值高息",
+   "pre_close": 11.18,
+   "ref_price": 11.12,
+   "value": 0.06,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/10",
+   "sid": "2330",
+   "name": "台積電",
+   "pre_close": 2120.0,
+   "ref_price": 2112.99,
+   "value": 7.000001,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/10",
+   "sid": "6438",
+   "name": "迅得",
+   "pre_close": 135.5,
+   "ref_price": 132.5,
+   "value": 3.0,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/10",
+   "sid": "6657",
+   "name": "華安",
+   "pre_close": 31.1,
+   "ref_price": 30.98,
+   "value": 0.111281,
+   "type": "權"
   }
  ]
 }

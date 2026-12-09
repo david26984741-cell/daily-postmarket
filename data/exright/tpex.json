@@ -1,6 +1,6 @@
 {
  "source": "TPEX",
- "updated_at": "2026-12-08",
+ "updated_at": "2026-12-09",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -89336,6 +89336,33 @@
    "pre_close": 702.0,
    "ref_price": 697.5,
    "value": 4.5,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/10",
+   "sid": "6596",
+   "name": "寬宏藝術",
+   "pre_close": 97.9,
+   "ref_price": 96.87,
+   "value": 1.034884,
+   "type": "除權"
+  },
+  {
+   "date": "2026/12/10",
+   "sid": "7715",
+   "name": "裕山",
+   "pre_close": 20.0,
+   "ref_price": 20.0,
+   "value": 0.0,
+   "type": "除權"
+  },
+  {
+   "date": "2026/12/10",
+   "sid": "8942",
+   "name": "森鉅",
+   "pre_close": 37.3,
+   "ref_price": 36.3,
+   "value": 1.0,
    "type": "除息"
   }
  ]
