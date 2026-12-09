@@ -263703,6 +263703,773 @@
      }
     ]
    }
+  },
+  "2026/12/09": {
+   "BRF": {
+    "name": "布蘭特原油期貨",
+    "rows": [
+     {
+      "month": "202702",
+      "type": "0",
+      "top5_buy": 24,
+      "top5_sell": 23,
+      "top10_buy": 24,
+      "top10_sell": 24,
+      "market_oi": 24,
+      "scope": "當月"
+     },
+     {
+      "month": "202702",
+      "type": "1",
+      "top5_buy": 0,
+      "top5_sell": 1,
+      "top10_buy": 0,
+      "top10_sell": 1,
+      "market_oi": 24,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 24,
+      "top5_sell": 23,
+      "top10_buy": 24,
+      "top10_sell": 24,
+      "market_oi": 24,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 0,
+      "top5_sell": 1,
+      "top10_buy": 0,
+      "top10_sell": 1,
+      "market_oi": 24,
+      "scope": "所有契約"
+     }
+    ]
+   },
+   "BTF": {
+    "name": "臺灣生技期貨",
+    "rows": [
+     {
+      "month": "202612",
+      "type": "0",
+      "top5_buy": 3,
+      "top5_sell": 3,
+      "top10_buy": 3,
+      "top10_sell": 3,
+      "market_oi": 3,
+      "scope": "當月"
+     },
+     {
+      "month": "202612",
+      "type": "1",
+      "top5_buy": 0,
+      "top5_sell": 0,
+      "top10_buy": 0,
+      "top10_sell": 0,
+      "market_oi": 3,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 6,
+      "top5_sell": 6,
+      "top10_buy": 6,
+      "top10_sell": 6,
+      "market_oi": 6,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 0,
+      "top5_sell": 0,
+      "top10_buy": 0,
+      "top10_sell": 0,
+      "market_oi": 6,
+      "scope": "所有契約"
+     }
+    ]
+   },
+   "E4F": {
+    "name": "臺灣永續期貨",
+    "rows": [
+     {
+      "month": "202612",
+      "type": "0",
+      "top5_buy": 27,
+      "top5_sell": 27,
+      "top10_buy": 27,
+      "top10_sell": 27,
+      "market_oi": 27,
+      "scope": "當月"
+     },
+     {
+      "month": "202612",
+      "type": "1",
+      "top5_buy": 0,
+      "top5_sell": 0,
+      "top10_buy": 0,
+      "top10_sell": 0,
+      "market_oi": 27,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 82,
+      "top5_sell": 82,
+      "top10_buy": 82,
+      "top10_sell": 82,
+      "market_oi": 82,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 0,
+      "top5_sell": 0,
+      "top10_buy": 0,
+      "top10_sell": 0,
+      "market_oi": 82,
+      "scope": "所有契約"
+     }
+    ]
+   },
+   "F1F": {
+    "name": "英國富時100期貨",
+    "rows": [
+     {
+      "month": "202612",
+      "type": "0",
+      "top5_buy": 115,
+      "top5_sell": 115,
+      "top10_buy": 115,
+      "top10_sell": 115,
+      "market_oi": 115,
+      "scope": "當月"
+     },
+     {
+      "month": "202612",
+      "type": "1",
+      "top5_buy": 16,
+      "top5_sell": 0,
+      "top10_buy": 16,
+      "top10_sell": 0,
+      "market_oi": 115,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 122,
+      "top5_sell": 126,
+      "top10_buy": 127,
+      "top10_sell": 127,
+      "market_oi": 127,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 16,
+      "top5_sell": 12,
+      "top10_buy": 16,
+      "top10_sell": 12,
+      "market_oi": 127,
+      "scope": "所有契約"
+     }
+    ]
+   },
+   "G2F": {
+    "name": "富櫃200期貨",
+    "rows": [
+     {
+      "month": "202612",
+      "type": "0",
+      "top5_buy": 28,
+      "top5_sell": 28,
+      "top10_buy": 28,
+      "top10_sell": 28,
+      "market_oi": 28,
+      "scope": "當月"
+     },
+     {
+      "month": "202612",
+      "type": "1",
+      "top5_buy": 27,
+      "top5_sell": 3,
+      "top10_buy": 27,
+      "top10_sell": 3,
+      "market_oi": 28,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 28,
+      "top5_sell": 28,
+      "top10_buy": 28,
+      "top10_sell": 28,
+      "market_oi": 28,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 27,
+      "top5_sell": 3,
+      "top10_buy": 27,
+      "top10_sell": 3,
+      "market_oi": 28,
+      "scope": "所有契約"
+     }
+    ]
+   },
+   "GTF": {
+    "name": "櫃買期貨",
+    "rows": [
+     {
+      "month": "202612",
+      "type": "0",
+      "top5_buy": 0,
+      "top5_sell": 0,
+      "top10_buy": 0,
+      "top10_sell": 0,
+      "market_oi": 0,
+      "scope": "當月"
+     },
+     {
+      "month": "202612",
+      "type": "1",
+      "top5_buy": 0,
+      "top5_sell": 0,
+      "top10_buy": 0,
+      "top10_sell": 0,
+      "market_oi": 0,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 0,
+      "top5_sell": 0,
+      "top10_buy": 0,
+      "top10_sell": 0,
+      "market_oi": 0,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 0,
+      "top5_sell": 0,
+      "top10_buy": 0,
+      "top10_sell": 0,
+      "market_oi": 0,
+      "scope": "所有契約"
+     }
+    ]
+   },
+   "M1F": {
+    "name": "臺灣中型100期貨",
+    "rows": [
+     {
+      "month": "202612",
+      "type": "0",
+      "top5_buy": 262,
+      "top5_sell": 194,
+      "top10_buy": 262,
+      "top10_sell": 239,
+      "market_oi": 262,
+      "scope": "當月"
+     },
+     {
+      "month": "202612",
+      "type": "1",
+      "top5_buy": 0,
+      "top5_sell": 100,
+      "top10_buy": 0,
+      "top10_sell": 100,
+      "market_oi": 262,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 501,
+      "top5_sell": 406,
+      "top10_buy": 503,
+      "top10_sell": 460,
+      "market_oi": 503,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 0,
+      "top5_sell": 173,
+      "top10_buy": 0,
+      "top10_sell": 173,
+      "market_oi": 503,
+      "scope": "所有契約"
+     }
+    ]
+   },
+   "SHF": {
+    "name": "航運期貨",
+    "rows": [
+     {
+      "month": "202612",
+      "type": "0",
+      "top5_buy": 2,
+      "top5_sell": 2,
+      "top10_buy": 2,
+      "top10_sell": 2,
+      "market_oi": 2,
+      "scope": "當月"
+     },
+     {
+      "month": "202612",
+      "type": "1",
+      "top5_buy": 0,
+      "top5_sell": 0,
+      "top10_buy": 0,
+      "top10_sell": 0,
+      "market_oi": 2,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 2,
+      "top5_sell": 2,
+      "top10_buy": 2,
+      "top10_sell": 2,
+      "market_oi": 2,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 0,
+      "top5_sell": 0,
+      "top10_buy": 0,
+      "top10_sell": 0,
+      "market_oi": 2,
+      "scope": "所有契約"
+     }
+    ]
+   },
+   "SOF": {
+    "name": "半導體30期貨",
+    "rows": [
+     {
+      "month": "202612",
+      "type": "0",
+      "top5_buy": 10,
+      "top5_sell": 10,
+      "top10_buy": 10,
+      "top10_sell": 10,
+      "market_oi": 10,
+      "scope": "當月"
+     },
+     {
+      "month": "202612",
+      "type": "1",
+      "top5_buy": 0,
+      "top5_sell": 0,
+      "top10_buy": 0,
+      "top10_sell": 0,
+      "market_oi": 10,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 12,
+      "top5_sell": 12,
+      "top10_buy": 14,
+      "top10_sell": 14,
+      "market_oi": 14,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 0,
+      "top5_sell": 0,
+      "top10_buy": 0,
+      "top10_sell": 0,
+      "market_oi": 14,
+      "scope": "所有契約"
+     }
+    ]
+   },
+   "SPF": {
+    "name": "美國標普500期貨",
+    "rows": [
+     {
+      "month": "202612",
+      "type": "0",
+      "top5_buy": 172,
+      "top5_sell": 183,
+      "top10_buy": 181,
+      "top10_sell": 185,
+      "market_oi": 185,
+      "scope": "當月"
+     },
+     {
+      "month": "202612",
+      "type": "1",
+      "top5_buy": 29,
+      "top5_sell": 166,
+      "top10_buy": 30,
+      "top10_sell": 168,
+      "market_oi": 185,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 405,
+      "top5_sell": 419,
+      "top10_buy": 421,
+      "top10_sell": 431,
+      "market_oi": 435,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 252,
+      "top5_sell": 277,
+      "top10_buy": 252,
+      "top10_sell": 277,
+      "market_oi": 435,
+      "scope": "所有契約"
+     }
+    ]
+   },
+   "SXF": {
+    "name": "美國費城半導體期貨",
+    "rows": [
+     {
+      "month": "202612",
+      "type": "0",
+      "top5_buy": 212,
+      "top5_sell": 296,
+      "top10_buy": 245,
+      "top10_sell": 331,
+      "market_oi": 339,
+      "scope": "當月"
+     },
+     {
+      "month": "202612",
+      "type": "1",
+      "top5_buy": 162,
+      "top5_sell": 193,
+      "top10_buy": 162,
+      "top10_sell": 193,
+      "market_oi": 339,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 247,
+      "top5_sell": 349,
+      "top10_buy": 292,
+      "top10_sell": 403,
+      "market_oi": 423,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 162,
+      "top5_sell": 213,
+      "top10_buy": 162,
+      "top10_sell": 246,
+      "market_oi": 423,
+      "scope": "所有契約"
+     }
+    ]
+   },
+   "TE": {
+    "name": "電子期貨(TE+ZEF/8)",
+    "rows": [
+     {
+      "month": "202612",
+      "type": "0",
+      "top5_buy": 196,
+      "top5_sell": 167,
+      "top10_buy": 228,
+      "top10_sell": 233,
+      "market_oi": 295,
+      "scope": "當月"
+     },
+     {
+      "month": "202612",
+      "type": "1",
+      "top5_buy": 94,
+      "top5_sell": 91,
+      "top10_buy": 126,
+      "top10_sell": 157,
+      "market_oi": 295,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 196,
+      "top5_sell": 167,
+      "top10_buy": 228,
+      "top10_sell": 233,
+      "market_oi": 304,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 94,
+      "top5_sell": 91,
+      "top10_buy": 126,
+      "top10_sell": 157,
+      "market_oi": 304,
+      "scope": "所有契約"
+     }
+    ]
+   },
+   "TF": {
+    "name": "金融期貨(TF+ZFF/4)",
+    "rows": [
+     {
+      "month": "202612",
+      "type": "0",
+      "top5_buy": 180,
+      "top5_sell": 238,
+      "top10_buy": 220,
+      "top10_sell": 289,
+      "market_oi": 380,
+      "scope": "當月"
+     },
+     {
+      "month": "202612",
+      "type": "1",
+      "top5_buy": 79,
+      "top5_sell": 102,
+      "top10_buy": 103,
+      "top10_sell": 121,
+      "market_oi": 380,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 180,
+      "top5_sell": 238,
+      "top10_buy": 222,
+      "top10_sell": 290,
+      "market_oi": 393,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 79,
+      "top5_sell": 102,
+      "top10_buy": 96,
+      "top10_sell": 113,
+      "market_oi": 393,
+      "scope": "所有契約"
+     }
+    ]
+   },
+   "TX": {
+    "name": "臺股期貨(TX+MTX/4+TMF/20)",
+    "rows": [
+     {
+      "month": "202612",
+      "type": "0",
+      "top5_buy": 91135,
+      "top5_sell": 56855,
+      "top10_buy": 99988,
+      "top10_sell": 84218,
+      "market_oi": 127691,
+      "scope": "當月"
+     },
+     {
+      "month": "202612",
+      "type": "1",
+      "top5_buy": 91135,
+      "top5_sell": 56855,
+      "top10_buy": 99988,
+      "top10_sell": 84218,
+      "market_oi": 127691,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 93256,
+      "top5_sell": 60598,
+      "top10_buy": 104698,
+      "top10_sell": 88796,
+      "market_oi": 136594,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 93256,
+      "top5_sell": 60598,
+      "top10_buy": 102738,
+      "top10_sell": 88796,
+      "market_oi": 136594,
+      "scope": "所有契約"
+     }
+    ]
+   },
+   "UDF": {
+    "name": "美國道瓊期貨",
+    "rows": [
+     {
+      "month": "202612",
+      "type": "0",
+      "top5_buy": 105,
+      "top5_sell": 84,
+      "top10_buy": 115,
+      "top10_sell": 99,
+      "market_oi": 122,
+      "scope": "當月"
+     },
+     {
+      "month": "202612",
+      "type": "1",
+      "top5_buy": 59,
+      "top5_sell": 58,
+      "top10_buy": 60,
+      "top10_sell": 58,
+      "market_oi": 122,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 198,
+      "top5_sell": 151,
+      "top10_buy": 213,
+      "top10_sell": 173,
+      "market_oi": 227,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 155,
+      "top5_sell": 58,
+      "top10_buy": 155,
+      "top10_sell": 58,
+      "market_oi": 227,
+      "scope": "所有契約"
+     }
+    ]
+   },
+   "UNF": {
+    "name": "美國那斯達克100期貨",
+    "rows": [
+     {
+      "month": "202612",
+      "type": "0",
+      "top5_buy": 251,
+      "top5_sell": 494,
+      "top10_buy": 318,
+      "top10_sell": 515,
+      "market_oi": 534,
+      "scope": "當月"
+     },
+     {
+      "month": "202612",
+      "type": "1",
+      "top5_buy": 66,
+      "top5_sell": 363,
+      "top10_buy": 66,
+      "top10_sell": 365,
+      "market_oi": 534,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 449,
+      "top5_sell": 720,
+      "top10_buy": 568,
+      "top10_sell": 838,
+      "market_oi": 893,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 233,
+      "top5_sell": 447,
+      "top10_buy": 233,
+      "top10_sell": 474,
+      "market_oi": 893,
+      "scope": "所有契約"
+     }
+    ]
+   },
+   "XIF": {
+    "name": "非金電期貨",
+    "rows": [
+     {
+      "month": "202612",
+      "type": "0",
+      "top5_buy": 249,
+      "top5_sell": 289,
+      "top10_buy": 304,
+      "top10_sell": 309,
+      "market_oi": 310,
+      "scope": "當月"
+     },
+     {
+      "month": "202612",
+      "type": "1",
+      "top5_buy": 121,
+      "top5_sell": 22,
+      "top10_buy": 135,
+      "top10_sell": 34,
+      "market_oi": 310,
+      "scope": "當月"
+     },
+     {
+      "month": "999999",
+      "type": "0",
+      "top5_buy": 364,
+      "top5_sell": 373,
+      "top10_buy": 422,
+      "top10_sell": 418,
+      "market_oi": 437,
+      "scope": "所有契約"
+     },
+     {
+      "month": "999999",
+      "type": "1",
+      "top5_buy": 121,
+      "top5_sell": 16,
+      "top10_buy": 135,
+      "top10_sell": 35,
+      "market_oi": 437,
+      "scope": "所有契約"
+     }
+    ]
+   }
   }
  }
 }
