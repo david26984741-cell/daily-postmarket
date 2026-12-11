@@ -10550,15 +10550,20 @@
   },
   "2026/12/11": {
    "fut": {
-    "long_oi_lots": 0,
-    "long_oi_amt": 0,
-    "short_oi_lots": 0,
-    "short_oi_amt": 0,
-    "net_oi_lots": 0,
-    "net_oi_amt": 0,
+    "long_oi_lots": 11818,
+    "long_oi_amt": 86440644,
+    "short_oi_lots": 108471,
+    "short_oi_amt": 792957164,
+    "net_oi_lots": -96653,
+    "net_oi_amt": -706516520,
     "identity": "外資及陸資"
    },
-   "spot": null
+   "spot": {
+    "buy_amt": 184500781385,
+    "sell_amt": 234688700589,
+    "net_amt": -50187919204,
+    "unit": "外資及陸資(不含外資自營商)"
+   }
   }
  }
 }
