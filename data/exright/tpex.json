@@ -1,6 +1,6 @@
 {
  "source": "TPEX",
- "updated_at": "2026-12-09",
+ "updated_at": "2026-12-11",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -89364,6 +89364,15 @@
    "ref_price": 36.3,
    "value": 1.0,
    "type": "除息"
+  },
+  {
+   "date": "2026/12/11",
+   "sid": "6725",
+   "name": "矽科宏晟",
+   "pre_close": 178.0,
+   "ref_price": 176.86,
+   "value": 1.135503,
+   "type": "除權"
   }
  ]
 }

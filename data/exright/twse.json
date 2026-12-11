@@ -1,6 +1,6 @@
 {
  "source": "TWSE",
- "updated_at": "2026-12-09",
+ "updated_at": "2026-12-11",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -100812,6 +100812,24 @@
    "ref_price": 30.98,
    "value": 0.111281,
    "type": "權"
+  },
+  {
+   "date": "2026/12/11",
+   "sid": "2236",
+   "name": "百達-KY",
+   "pre_close": 89.9,
+   "ref_price": 87.4,
+   "value": 2.498937,
+   "type": "權息"
+  },
+  {
+   "date": "2026/12/11",
+   "sid": "6994",
+   "name": "富威電力",
+   "pre_close": 15.65,
+   "ref_price": 15.04,
+   "value": 0.6067,
+   "type": "息"
   }
  ]
 }
