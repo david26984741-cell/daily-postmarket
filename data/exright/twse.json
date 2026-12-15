@@ -1,6 +1,6 @@
 {
  "source": "TWSE",
- "updated_at": "2026-12-12",
+ "updated_at": "2026-12-15",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -100838,6 +100838,24 @@
    "pre_close": 10.68,
    "ref_price": 10.54,
    "value": 0.133,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/15",
+   "sid": "00936",
+   "name": "台新永續高息中小",
+   "pre_close": 17.78,
+   "ref_price": 17.66,
+   "value": 0.12,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/15",
+   "sid": "00962",
+   "name": "台新AI優息動能",
+   "pre_close": 11.22,
+   "ref_price": 11.2,
+   "value": 0.02,
    "type": "息"
   }
  ]

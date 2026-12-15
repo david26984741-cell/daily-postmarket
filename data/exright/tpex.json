@@ -1,6 +1,6 @@
 {
  "source": "TPEX",
- "updated_at": "2026-12-12",
+ "updated_at": "2026-12-15",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -89373,6 +89373,51 @@
    "ref_price": 176.86,
    "value": 1.135503,
    "type": "除權"
+  },
+  {
+   "date": "2026/12/15",
+   "sid": "00942B",
+   "name": "台新美A公司債20+",
+   "pre_close": 14.13,
+   "ref_price": 14.07,
+   "value": 0.062,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/15",
+   "sid": "00970B",
+   "name": "台新BBB投等債20+",
+   "pre_close": 9.14,
+   "ref_price": 9.09,
+   "value": 0.05,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/15",
+   "sid": "00980B",
+   "name": "台新特選IG債10+",
+   "pre_close": 9.26,
+   "ref_price": 9.21,
+   "value": 0.047,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/15",
+   "sid": "00989B",
+   "name": "台新美國非投等債",
+   "pre_close": 9.86,
+   "ref_price": 9.79,
+   "value": 0.066,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/15",
+   "sid": "8299",
+   "name": "群聯",
+   "pre_close": 1495.0,
+   "ref_price": 1434.53,
+   "value": 60.47193,
+   "type": "除息"
   }
  ]
 }
