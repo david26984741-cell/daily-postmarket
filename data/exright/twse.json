@@ -1,6 +1,6 @@
 {
  "source": "TWSE",
- "updated_at": "2026-12-16",
+ "updated_at": "2026-12-17",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -101171,6 +101171,24 @@
    "pre_close": 42.55,
    "ref_price": 41.75,
    "value": 0.8,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/18",
+   "sid": "00728",
+   "name": "第一金工業30",
+   "pre_close": 51.8,
+   "ref_price": 49.09,
+   "value": 2.706,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/18",
+   "sid": "00918",
+   "name": "大華優利高填息30",
+   "pre_close": 28.9,
+   "ref_price": 27.35,
+   "value": 1.55,
    "type": "息"
   }
  ]

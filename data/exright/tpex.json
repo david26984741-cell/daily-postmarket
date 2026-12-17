@@ -1,6 +1,6 @@
 {
  "source": "TPEX",
- "updated_at": "2026-12-16",
+ "updated_at": "2026-12-17",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -89714,6 +89714,24 @@
    "pre_close": 57.1,
    "ref_price": 56.65,
    "value": 0.45,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/18",
+   "sid": "00981B",
+   "name": "第一金優選非投債",
+   "pre_close": 8.95,
+   "ref_price": 8.89,
+   "value": 0.064,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/18",
+   "sid": "5278",
+   "name": "尚凡*",
+   "pre_close": 23.25,
+   "ref_price": 22.94,
+   "value": 0.308107,
    "type": "除息"
   }
  ]
