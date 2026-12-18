@@ -1,6 +1,6 @@
 {
  "source": "TPEX",
- "updated_at": "2026-12-17",
+ "updated_at": "2026-12-18",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -89732,6 +89732,51 @@
    "pre_close": 23.25,
    "ref_price": 22.94,
    "value": 0.308107,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/21",
+   "sid": "00697B",
+   "name": "元大美債7-10",
+   "pre_close": 36.35,
+   "ref_price": 36.02,
+   "value": 0.33,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/21",
+   "sid": "00751B",
+   "name": "元大AAA至A公司債",
+   "pre_close": 31.0,
+   "ref_price": 30.57,
+   "value": 0.43,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/21",
+   "sid": "00787B",
+   "name": "元大10年IG醫療債",
+   "pre_close": 32.46,
+   "ref_price": 32.05,
+   "value": 0.41,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/21",
+   "sid": "00967B",
+   "name": "元大優息美債",
+   "pre_close": 9.14,
+   "ref_price": 9.11,
+   "value": 0.033,
+   "type": "除息"
+  },
+  {
+   "date": "2026/12/21",
+   "sid": "00968B",
+   "name": "元大優息投等債",
+   "pre_close": 9.08,
+   "ref_price": 9.04,
+   "value": 0.043,
    "type": "除息"
   }
  ]

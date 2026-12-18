@@ -1,6 +1,6 @@
 {
  "source": "TWSE",
- "updated_at": "2026-12-17",
+ "updated_at": "2026-12-18",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -101189,6 +101189,33 @@
    "pre_close": 28.9,
    "ref_price": 27.35,
    "value": 1.55,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/21",
+   "sid": "00713",
+   "name": "元大台灣高息低波",
+   "pre_close": 59.1,
+   "ref_price": 57.85,
+   "value": 1.25,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/21",
+   "sid": "1817",
+   "name": "凱撒衛",
+   "pre_close": 40.8,
+   "ref_price": 39.0,
+   "value": 1.8,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/21",
+   "sid": "5306",
+   "name": "桂盟",
+   "pre_close": 84.1,
+   "ref_price": 82.85,
+   "value": 1.247762,
    "type": "息"
   }
  ]
