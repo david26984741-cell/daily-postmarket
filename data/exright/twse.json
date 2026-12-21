@@ -1,6 +1,6 @@
 {
  "source": "TWSE",
- "updated_at": "2026-12-18",
+ "updated_at": "2026-12-21",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -101217,6 +101217,33 @@
    "ref_price": 82.85,
    "value": 1.247762,
    "type": "息"
+  },
+  {
+   "date": "2026/12/22",
+   "sid": "1727",
+   "name": "中華化",
+   "pre_close": 62.4,
+   "ref_price": 60.99,
+   "value": 1.401218,
+   "type": "權"
+  },
+  {
+   "date": "2026/12/22",
+   "sid": "4562",
+   "name": "穎漢",
+   "pre_close": 28.0,
+   "ref_price": 26.7,
+   "value": 1.297269,
+   "type": "權"
+  },
+  {
+   "date": "2026/12/22",
+   "sid": "6924",
+   "name": "榮惠-KY創",
+   "pre_close": 119.5,
+   "ref_price": 117.33,
+   "value": 2.160736,
+   "type": "權"
   }
  ]
 }
