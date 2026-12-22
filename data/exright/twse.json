@@ -1,6 +1,6 @@
 {
  "source": "TWSE",
- "updated_at": "2026-12-21",
+ "updated_at": "2026-12-22",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -101243,6 +101243,42 @@
    "pre_close": 119.5,
    "ref_price": 117.33,
    "value": 2.160736,
+   "type": "權"
+  },
+  {
+   "date": "2026/12/23",
+   "sid": "00907",
+   "name": "永豐優息存股",
+   "pre_close": 16.31,
+   "ref_price": 16.04,
+   "value": 0.268,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/23",
+   "sid": "2474",
+   "name": "可成",
+   "pre_close": 193.5,
+   "ref_price": 190.17,
+   "value": 3.321435,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/23",
+   "sid": "2753",
+   "name": "八方雲集",
+   "pre_close": 175.5,
+   "ref_price": 170.54,
+   "value": 4.95238,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/23",
+   "sid": "5434",
+   "name": "崇越",
+   "pre_close": 418.0,
+   "ref_price": 416.75,
+   "value": 1.246768,
    "type": "權"
   }
  ]
