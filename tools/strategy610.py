@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
 """
 主力 第6~10大 多空固定10檔 策略(去重 + 滾動續抱 + 隔日開盤進)— 每日部位追蹤 + 回測 資料產生器
-讀 data/stocks + data/fkline(退回 kline) + data/txf.json → 產出 data/strategy610.json
+讀 個股部位 + 股期日K(退回現股日K) + data/txf.json → 產出 strategy610.json
 供 strategy.html 渲染(今日進場 / 目前部位 / 資金 / 今年走勢 / 歷史資料[全期走勢+逐年+績效])。
 純讀 repo 內既有資料、不對外連線。
+
+2026/12 起: 個股資料經 datastore 讀取 (一天一檔); 這支改在「部署」時由 tools/build_site.py 執行,
+產出直接放進網站 (--out 指定位置), 不再進版控 — 它需要全部歷史, 每日抓取的排程不必為它多帶 130 MB。
 
 口徑:主力6-10 比率 = ((前十大−前五大交易人) − 2×(前十大−前五大特定法人)) / 全市場未沖銷。
 選股池:股票期貨、規模 2.5億~100億。每日取比率最高10檔多、最低10檔空。
@@ -11,14 +14,17 @@
   「最後一次入榜日+3個交易日」(續抱、不重複買進);連續3日未入榜於第3日【收盤】賣出;賣出後再入榜隔日開盤重買。
 價格每筆整筆同一來源:股期近月優先,缺漏退現股。成本忽略。
 """
-import os, json, glob
+import os, sys, json
 from collections import defaultdict
 import numpy as np, pandas as pd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-DATA = os.path.join(ROOT, "data")
-OUT  = os.path.join(DATA, "strategy610.json")
+sys.path.insert(0, ROOT)
+import datastore                                    # noqa: E402
+
+DATA = datastore.DATA
+OUT  = os.path.join(DATA, "strategy610.json")       # 預設輸出位置; build_site.py 會用 --out 改到網站目錄
 VMIN, VMAX, H = 2.5e8, 1e10, 3
 MARGIN_RATE = 0.135
 
@@ -26,39 +32,47 @@ def load(p):
     with open(p, encoding="utf-8") as f:
         return json.load(f)
 
-def build():
+def build(out_path=None):
     smap = load(os.path.join(DATA, "stock_map.json"))
     rows = []; names = {}; sidmap = {}; mini_of = {}
-    for f in sorted(glob.glob(os.path.join(DATA, "stocks", "*.json"))):
-        d = load(f); code = d.get("code"); nm = str(d.get("name", ""))
+    # 依代號排序、每檔記錄由舊到新 (與舊版逐檔讀取同序)。raw=True: 每列是陣列
+    # [month, type, top5_buy, top5_sell, top10_buy, top10_sell, market_oi], 不還原成物件 (快很多)。
+    pr = datastore.pos_row
+    for d in datastore.docs("stocks", raw=True):
+        code = d.get("code"); nm = str(d.get("name", ""))
         if not code: continue
         sid = d.get("sid") or smap.get(code, {}).get("sid", "")
         mini = nm.startswith("小型"); names[code] = nm; sidmap[code] = sid; mini_of[code] = mini
         shares = 100 if mini else 2000
         for dt, recs in d["records"].items():
-            t0 = next((x for x in recs if x.get("month") == "999999" and x.get("type") == "0"), None)
-            t1 = next((x for x in recs if x.get("month") == "999999" and x.get("type") == "1"), None)
+            t0 = t1 = None                           # 所有契約 (month 999999) 的 交易人(0) / 特定法人(1) 第一列
+            for x in recs:
+                x = pr(x)
+                if x[0] == "999999":
+                    if x[1] == "0":
+                        if t0 is None: t0 = x
+                    elif x[1] == "1":
+                        if t1 is None: t1 = x
             if not t0: continue
-            moi = t0.get("market_oi") or 0
+            moi = t0[6] or 0
             if not moi: continue
-            a5 = t0["top5_buy"] - t0["top5_sell"]; a10 = t0["top10_buy"] - t0["top10_sell"]
-            s5 = (t1["top5_buy"] - t1["top5_sell"]) if t1 else 0
-            s10 = (t1["top10_buy"] - t1["top10_sell"]) if t1 else 0
+            a5 = t0[2] - t0[3]; a10 = t0[4] - t0[5]
+            s5 = (t1[2] - t1[3]) if t1 else 0
+            s10 = (t1[4] - t1[5]) if t1 else 0
             rows.append((code, dt, moi, a5, a10, s5, s10, shares))
     pos = pd.DataFrame(rows, columns=["code", "date", "moi", "a5", "a10", "s5", "s10", "shares"])
     # 價格 open/close
     fko = {}; fkc = {}; klo = {}; klc = {}
+    fk_all = datastore.load_kind("fkline")          # {代號: {日期: [開,高,低,收,量]}}
+    kl_all = datastore.load_kind("kline")           # {證券代號: {...}}
     for code in names:
-        fp = os.path.join(DATA, "fkline", code + ".json")
-        if os.path.exists(fp):
-            for dt, v in load(fp).get("records", {}).items():
-                if v and v[0] is not None and v[3] is not None:
-                    fko[(code, dt)] = float(v[0]); fkc[(code, dt)] = float(v[3])
-        kp = os.path.join(DATA, "kline", str(sidmap[code]) + ".json")
-        if os.path.exists(kp):
-            for dt, v in load(kp).get("records", {}).items():
-                if v and v[0] is not None and v[3] is not None:
-                    klo[(code, dt)] = float(v[0]); klc[(code, dt)] = float(v[3])
+        for dt, v in (fk_all.get(code) or {}).items():
+            if v and v[0] is not None and v[3] is not None:
+                fko[(code, dt)] = float(v[0]); fkc[(code, dt)] = float(v[3])
+        for dt, v in (kl_all.get(str(sidmap[code])) or {}).items():
+            if v and v[0] is not None and v[3] is not None:
+                klo[(code, dt)] = float(v[0]); klc[(code, dt)] = float(v[3])
+    del fk_all, kl_all
     def sig_px(c, dt):
         v = fkc.get((c, dt)); return v if v is not None else klc.get((c, dt))
     pos["price"] = [sig_px(c, d) for c, d in zip(pos.code, pos.date)]
@@ -215,8 +229,12 @@ def build():
         "yearly": yearly,
         "names": {c: {"name": names[c]} for c in names},
     }
-    with open(OUT, "w", encoding="utf-8") as f:
+    out_path = out_path or OUT
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    tmp = f"{out_path}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, out_path)
     print("updated", dates[T], "| 全期年化", full["ann"], "Sharpe", full["sharpe"], "t", full["t"], "MDD", full["mdd"], "total", full["total"])
     print("YTD", ytd)
     print("今日新進場", len(today_rows), "檔 | 名目", out["today"]["notional"], "保證金", out["today"]["margin"])
@@ -224,4 +242,7 @@ def build():
     print("equity full pts", len(eqd), "| ytd pts", len(yd))
 
 if __name__ == "__main__":
-    build()
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", help="輸出檔 (預設 data/strategy610.json)")
+    build(ap.parse_args().out)

@@ -4,18 +4,17 @@
 資料稽核 — 回答三件事:
   1. 期交所官方標的清單有幾檔?與 data/stock_map.json 是否一致?(有無新掛牌被漏掉)
   2. 當日 largeTraderFut CSV 裡有哪些商品代碼「不在」個股清單中?(確認沒有個股被誤刪)
-  3. data/stocks/*.json 每檔的歷史涵蓋:首筆日期、末筆日期、筆數。
+  3. 個股期貨部位 每檔的歷史涵蓋:首筆日期、末筆日期、筆數。
      並列出「完整」(等於全期間交易日數) 與「不完整」(中途才掛牌或曾停牌) 的檔數與清單。
 
 用法: python tools/audit.py [--date 2026/07/08]
 """
-import os, sys, json, argparse, importlib.util
+import os, sys, json, argparse
 from collections import Counter
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_spec = importlib.util.spec_from_file_location("scrape", os.path.join(BASE, "scrape.py"))
-scrape = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(scrape)
+sys.path.insert(0, BASE)
+import scrape
 
 
 def probe_fkline_zip(date_slash):
@@ -180,16 +179,18 @@ def main():
     # ---- 3. 每檔歷史涵蓋 ----
     print(f"\n[3] 個股歷史涵蓋 (資料庫共 {len(all_dates)} 個交易日: {all_dates[0] if all_dates else '-'} ~ {all_dates[-1] if all_dates else '-'})")
     full, partial = [], []
-    if os.path.isdir(scrape.STOCKS):
-        for fn in sorted(os.listdir(scrape.STOCKS)):
-            if not fn.endswith(".json"):
-                continue
-            d = scrape.load_json(os.path.join(scrape.STOCKS, fn), {})
-            ds = sorted(d.get("records", {}).keys())
-            if not ds:
-                continue
-            item = (d.get("code"), d.get("name"), d.get("sid", ""), ds[0], ds[-1], len(ds))
-            (full if len(ds) == len(all_dates) else partial).append(item)
+    import datastore                                  # 個股部位改存一天一檔, 經 datastore 讀 (新舊兩種存放格式都能讀)
+    span = {}                                         # 代號 -> [首筆, 末筆, 筆數]
+    for code, recs in datastore.load_kind("stocks", raw=True).items():
+        if recs:
+            ds = sorted(recs)
+            span[code] = [ds[0], ds[-1], len(ds)]
+    heads = datastore.heads("stocks")
+    for code in sorted(span):
+        f, l, k = span[code]
+        h = heads.get(code) or {}
+        item = (code, h.get("name"), h.get("sid", ""), f, l, k)
+        (full if k == len(all_dates) else partial).append(item)
 
     print(f"    完整 {len(full)} 檔 · 不完整 {len(partial)} 檔\n")
     if partial:

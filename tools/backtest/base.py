@@ -26,12 +26,20 @@
 import json
 import os
 import pickle
+import sys
 import time
 
 import pandas as pd
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CACHE = "/tmp/chips_base.pkl"
+
+# 個股部位 / 現股日K / 股期日K 一律經 datastore 讀取 (2026/12 起資料改存一天一檔,
+# data/stocks/<代號>.json 那種全史檔已不在版控裡; datastore 兩種格式都讀得懂)。
+sys.path.insert(0, REPO)
+import datastore  # noqa: E402
+
+_NAMES = {}       # 商品名稱 (判斷小型契約用), 由 _read_chips 順手記下
 
 # 九種族群: (族群, 檔位)
 FAMILIES = ["交易人", "特定法人", "自然人", "主力"]
@@ -60,16 +68,10 @@ def _net(a5, a10, s5, s10, fam, sl):
 
 def _read_chips():
     """回傳 dict: code -> {date -> (a5, a10, s5, s10, moi)}"""
-    base = os.path.join(REPO, "data", "stocks")
     out = {}
-    for fn in sorted(os.listdir(base)):
-        if not fn.endswith(".json"):
-            continue
-        code = fn[:-5]
-        try:
-            d = json.load(open(os.path.join(base, fn), encoding="utf-8"))
-        except Exception:
-            continue
+    for d in datastore.docs("stocks"):
+        code = d["code"]
+        _NAMES[code] = d.get("name", "")
         rows = {}
         for date, recs in d.get("records", {}).items():
             r0 = r1 = None
@@ -106,17 +108,14 @@ def _read_px():
       amt   現貨成交金額 = 成交股數 * 原始收盤 -> 算「股期規模/現貨成交金額」用
       lock  當日一價到底 (高==低)             -> 不可成交判定
     """
-    kdir = os.path.join(REPO, "data", "kline")
-    adir = os.path.join(REPO, "data", "adjfactor")
+    adir = os.path.join(datastore.DATA, "adjfactor")
     out = {k: {} for k in ("adjc", "adjo", "rawc", "amt", "lock")}
-    for fn in sorted(os.listdir(kdir)):
-        if not fn.endswith(".json"):
-            continue
-        sid = fn[:-5]
-        apath = os.path.join(adir, fn)
+    for kdoc in datastore.docs("kline"):
+        sid = kdoc["sid"]
+        apath = os.path.join(adir, sid + ".json")
         if not os.path.exists(apath):
             continue  # 沒有還原因子的不納入 (本次價格來源鎖定還原價)
-        k = json.load(open(os.path.join(kdir, fn), encoding="utf-8")).get("records", {})
+        k = kdoc.get("records", {})
         a = json.load(open(apath, encoding="utf-8")).get("records", {})
         d = {key: {} for key in out}
         for date, bar in k.items():
@@ -144,15 +143,10 @@ def _read_fvol():
     這是對的:沒交易代表沒資訊,不該當成「成交金額為零」參與平均。
     回傳 {code: {date: 成交金額(元)}}
     """
-    fdir = os.path.join(REPO, "data", "fkline")
     out = {}
-    if not os.path.isdir(fdir):
-        return out
-    for fn in sorted(os.listdir(fdir)):
-        if not fn.endswith(".json"):
-            continue
-        code = fn[:-5]
-        rec = json.load(open(os.path.join(fdir, fn), encoding="utf-8")).get("records", {})
+    for fdoc in datastore.docs("fkline"):
+        code = fdoc["code"]
+        rec = fdoc.get("records", {})
         d = {}
         for date, bar in rec.items():
             if not bar or len(bar) < 5 or not bar[4] or not bar[3]:
@@ -168,7 +162,7 @@ def build():
     chips = _read_chips()
     P = _read_px()
     px_sid = P["adjc"]
-    smap = json.load(open(os.path.join(REPO, "data", "stock_map.json"), encoding="utf-8"))
+    smap = json.load(open(os.path.join(datastore.DATA, "stock_map.json"), encoding="utf-8"))
 
     # 只留「有籌碼 + 有還原價」的股期
     code2sid = {c: smap[c]["sid"] for c in chips if c in smap and smap[c].get("sid")}
@@ -213,8 +207,7 @@ def build():
     # 每口股數: 商品名稱開頭「小型」= 100 股,其餘 2000 股
     shares_per_lot = {}
     for c in codes:
-        nm = json.load(open(os.path.join(REPO, "data", "stocks", c + ".json"),
-                            encoding="utf-8")).get("name", "")
+        nm = _NAMES.get(c, "")
         shares_per_lot[c] = 100 if nm.startswith("小型") else 2000
     spl = pd.Series(shares_per_lot)
 

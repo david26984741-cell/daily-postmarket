@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""回補股票期貨近月日K → data/fkline/{code}.json。
+"""回補股票期貨近月日K (資料經 datastore 寫入 data/days/fkline/, 一天一檔)。
 futDataDown 需逐檔(代號+F)逐月查詢; 依 stock_map.json 全部代號跑。
+同一檔的各個月份同時查 (同時幾個由 net 的期交所車道決定, 預設 4)。
 用法: python tools/backfill_fkline.py --start 2024/01/01 --end 2026/07/17 [--sleep 0.3] [--codes CD,QF]
+
+大量歷史回補建議改用 tools/backfill_fvol.py --redo (一天一次請求拿全市場), 這支適合補個別檔案。
 """
 import os, sys, time, datetime, argparse
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import scrape
+import datastore
 
 
 def month_ranges(start, end):
@@ -32,23 +37,31 @@ def main():
     codes = [c.strip().upper() for c in args.codes.split(",") if c.strip()] or sorted(smap.keys())
     months = list(month_ranges(s, e))
     scrape.log(f"回補股期日K: {len(codes)} 檔 × {len(months)} 個月")
+    book = datastore.Book()
+    fails = 0
 
-    for ci, code in enumerate(codes, 1):
-        path = os.path.join(scrape.FKLINE, f"{code}.json")
-        doc = scrape.load_json(path, {"code": code, "records": {}})
-        n0 = len(doc["records"])
-        for a, b in months:
-            try:
-                got = scrape.fetch_fkline_range(code, a.strftime("%Y/%m/%d"), b.strftime("%Y/%m/%d"))
-                doc["records"].update(got)
-            except Exception as ex:
-                scrape.log(f"  {code} {a}~{b}: 失敗 {ex}")
-            time.sleep(args.sleep)
-        os.makedirs(scrape.FKLINE, exist_ok=True)
-        scrape.save_json(path, doc)
-        scrape.log(f"[{ci}/{len(codes)}] {code}: {len(doc['records'])} 日 (+{len(doc['records']) - n0})")
-    scrape.log("完成")
+    def one(code, a, b):
+        time.sleep(args.sleep)
+        return scrape.fetch_fkline_range(code, a.strftime("%Y/%m/%d"), b.strftime("%Y/%m/%d"))
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        for ci, code in enumerate(codes, 1):
+            futs = [(a, b, ex.submit(one, code, a, b)) for a, b in months]
+            n = 0
+            for a, b, fut in futs:
+                try:
+                    for d, bar in fut.result().items():
+                        book.put_fkline(d, code, bar); n += 1
+                except Exception as exn:
+                    fails += 1
+                    scrape.log(f"  {code} {a}~{b}: 失敗 {exn}")
+            if ci % 20 == 0:        # 定期落盤: 逾時/中斷最多只損失最後一批
+                book.flush()
+            scrape.log(f"[{ci}/{len(codes)}] {code}: 取得 {n} 日")
+    book.flush()
+    scrape.log("完成" + (f" (有 {fails} 個 檔×月 查詢失敗, 見上方)" if fails else ""))
+    return 2 if fails else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

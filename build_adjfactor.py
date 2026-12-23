@@ -13,7 +13,8 @@
 
 輸入:
     data/exright/twse.json, data/exright/tpex.json
-    data/kline/<sid>.json              {"sid":..., "records":{"YYYY/MM/DD":[o,h,l,c,v]}}
+    現股日K (經 datastore 讀取)         {"sid":..., "records":{"YYYY/MM/DD":[o,h,l,c,v]}}
+                                       2026/12 起存成 data/days/kline/<年>/<月>/<日>.json (一天一檔)
 輸出:
     data/adjfactor/<sid>.json          {"sid":..., "convention":"backward, latest=1.0",
                                         "records":{"YYYY/MM/DD": factor}}
@@ -22,10 +23,11 @@
 import os, sys, json, argparse, datetime
 from collections import defaultdict
 
+import datastore
+
 BASE = os.path.dirname(os.path.abspath(__file__))
-DATA = os.path.join(BASE, "data")
+DATA = datastore.DATA
 EXRIGHT = os.path.join(DATA, "exright")
-KLINE = os.path.join(DATA, "kline")
 ADJ = os.path.join(DATA, "adjfactor")
 
 
@@ -46,6 +48,23 @@ def save(path, obj):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
     os.replace(tmp, path)
+
+
+def save_factor(sid, events, fac, dates):
+    """寫出一檔還原因子。內容 (事件數、每日因子) 沒變就不動檔案 —
+    updated_at 只在內容真的變了才更新, 否則每天 300 多檔都會因為那一個日期欄位被重寫、重推。"""
+    path = os.path.join(ADJ, f"{sid}.json")
+    records = {d: round(fac[d], 8) for d in dates}
+    old = load(path)
+    if old and old.get("n_events") == len(events) and old.get("records") == records \
+            and list(old["records"]) == list(records):
+        return False
+    save(path, {"sid": sid,
+                "convention": "backward, latest=1.0",
+                "n_events": len(events),
+                "updated_at": datetime.date.today().isoformat(),
+                "records": records})
+    return True
 
 
 def load_events():
@@ -99,37 +118,31 @@ def main():
     a = ap.parse_args()
 
     ev = load_events()
-    if not os.path.isdir(KLINE):
-        log(f"錯誤: 找不到 {KLINE}")
-        return 1
-
-    files = sorted(f for f in os.listdir(KLINE) if f.endswith(".json"))
     if a.sid:
-        files = [f"{a.sid}.json"]
+        one = datastore.doc("kline", a.sid)
+        docs = [one] if one else []
+    else:
+        docs = datastore.docs("kline")          # 依證券代號排序, 每檔的記錄由舊到新
 
-    n_out = n_with_ev = 0
-    for fn in files:
-        sid = fn[:-5]
-        k = load(os.path.join(KLINE, fn))
-        if not k:
-            continue
+    n_out = n_with_ev = n_same = 0
+    for k in docs:
+        sid = k["sid"]
         recs = k.get("records") or {}
         dates = sorted(recs.keys())
         if not dates:
             continue
         events = [(d, kk) for d, kk in ev.get(sid, []) if dates[0] < d <= dates[-1]]
         fac = build_factor(dates, events)
-        save(os.path.join(ADJ, fn),
-             {"sid": sid,
-              "convention": "backward, latest=1.0",
-              "n_events": len(events),
-              "updated_at": datetime.date.today().isoformat(),
-              "records": {d: round(fac[d], 8) for d in dates}})
+        if not save_factor(sid, events, fac, dates):
+            n_same += 1
         n_out += 1
         if events:
             n_with_ev += 1
 
-    log(f"完成: 寫出 {n_out} 檔還原因子, 其中 {n_with_ev} 檔有除權息事件")
+    if not n_out:
+        log("錯誤: 沒有任何現股日K資料")
+        return 1
+    log(f"完成: {n_out} 檔還原因子 (其中 {n_with_ev} 檔有除權息事件; {n_same} 檔內容沒變, 未重寫)")
     return 0
 
 

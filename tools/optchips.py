@@ -18,7 +18,7 @@ CALL 在左(紅)、PUT 在右(綠);標籤 = 金額 (增減口數)。減少 = 負
 
 rows.json 格式: [[履約價, ΔC口, C結算, C收盤, ΔP口, P結算, P收盤], ...]
 """
-import os, json, time, argparse, urllib.request, urllib.parse, urllib.error, datetime
+import os, json, time, argparse, threading, urllib.request, urllib.parse, urllib.error, datetime
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -100,12 +100,87 @@ def _get_json(url, tries=4):
     raise last
 
 
+FUT_URL = "https://www.taifex.com.tw/cht/3/futDataDown"
+MI_URL = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date={}&type=IND&response=json"
+
+
+def _bg(fn, *a):
+    """在背景執行緒跑 fn(*a), 回傳「取結果」的函式 (失敗時在取結果處丟出原本的例外)。
+    用 daemon 執行緒: 結果用不到時 (猜錯日期) 不必等它, 也不會卡住程式結束。"""
+    box = {}
+
+    def run():
+        try:
+            box["v"] = fn(*a)
+        except BaseException as e:      # noqa: BLE001
+            box["e"] = e
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+
+    def result():
+        t.join()
+        if "e" in box:
+            raise box["e"]
+        return box["v"]
+    return result
+
+
+def _ymd(s):
+    """'2026/12/23' 或 '2026/1/5' → '20261223' / '20260105' (比對日期用)。"""
+    return "".join(x.zfill(2) for x in s.strip().split("/"))
+
+
+def _tx_close(text, day):
+    """期交所 futDataDown 的 CSV → day 當天台指期「成交量最大的月契約、一般時段」的收盤價; 找不到回 None。
+    CSV 可以是單日的, 也可以是一段期間的 (只看 day 那天的列)。"""
+    lines = text.splitlines()
+    if not lines:
+        return None
+    hdr = [h.strip() for h in lines[0].split(",")]
+    try:
+        iC, iV, iS = hdr.index("收盤價"), hdr.index("成交量"), hdr.index("交易時段")
+    except ValueError:
+        return None
+    want, best = _ymd(day), None
+    for l in lines[1:]:
+        c = [x.strip() for x in l.split(",")]
+        if len(c) <= max(iC, iV, iS) or c[1] != "TX" or not (c[2].isdigit() and len(c[2]) == 6):
+            continue
+        if _ymd(c[0]) != want:
+            continue
+        if c[iS] and c[iS] != "一般":
+            continue
+        v = int(float(c[iV] or 0))
+        if best is None or v > best[0]:
+            best = (v, float(c[iC]))
+    return best[1] if best else None
+
+
+def _taiex(j):
+    """證交所 MI_INDEX (type=IND) 的 JSON → 發行量加權股價指數收盤; 找不到回 None。"""
+    data = (j.get("tables") or [{}])[0].get("data") or j.get("data") or []
+    for r in data:
+        if "發行量加權股價指數" in r[0]:
+            return float(r[1].replace(",", ""))
+    return None
+
+
 def fetch_all():
     """回傳 (date_slash, expiry, rows, tx_close, taiex_close)。
-    到期別 = 週三選(W)/週五選(F)/月選 中「最早到期且尚未到期」者。"""
+    到期別 = 週三選(W)/週五選(F)/月選 中「最早到期且尚未到期」者。
+
+    三個來源同時送出 (2026/12 改; 以前一個抓完才抓下一個)。台指期與加權指數原本要等 TXO 回來
+    才知道查哪一天, 現在不等: 台指期直接抓同一段期間、回來再挑日期; 加權指數先查「今天」,
+    TXO 最新一天不是今天 (例: 假日手動重寄) 才照原本的做法補查那一天。"""
     today = datetime.datetime.utcnow() + datetime.timedelta(hours=8)   # 台北
     start = today - datetime.timedelta(days=9)
     q = lambda d: d.strftime("%Y/%m/%d")
+    today_ymd = today.strftime("%Y%m%d")
+
+    get_tx = _bg(_post, FUT_URL, {"down_type": "1", "commodity_id": "TX",
+                                  "queryStartDate": q(start), "queryEndDate": q(today)})
+    get_ix = _bg(_get_json, MI_URL.format(today_ymd))
 
     txo = _post("https://www.taifex.com.tw/cht/3/optDataDown",
                 {"down_type": "1", "commodity_id": "TXO",
@@ -147,27 +222,33 @@ def fetch_all():
                      (tc.get("oi") or 0) - (pc.get("oi") or 0), tc.get("s") or 0, tc.get("c"),
                      (tp.get("oi") or 0) - (pp.get("oi") or 0), tp.get("s") or 0, tp.get("c")])
 
-    tx = _post("https://www.taifex.com.tw/cht/3/futDataDown",
-               {"down_type": "1", "commodity_id": "TX",
-                "queryStartDate": d1, "queryEndDate": d1})
-    hdr = [h.strip() for h in tx.splitlines()[0].split(",")]
-    iC, iV, iS = hdr.index("收盤價"), hdr.index("成交量"), hdr.index("交易時段")
-    best = None
-    for l in tx.splitlines()[1:]:
-        c = [x.strip() for x in l.split(",")]
-        if len(c) <= max(iC, iV, iS) or c[1] != "TX" or not (c[2].isdigit() and len(c[2]) == 6):
-            continue
-        if c[iS] and c[iS] != "一般":
-            continue
-        v = int(float(c[iV] or 0))
-        if best is None or v > best[0]:
-            best = (v, float(c[iC]))
+    # 台指期近月收盤: 先用同時抓回來的那一段; 拿不到再照原本的做法單查 d1 那一天
+    tx_close = None
+    try:
+        tx_close = _tx_close(get_tx(), d1)
+    except Exception as e:      # noqa: BLE001
+        print(f"  台指期 (整段查詢) 失敗: {type(e).__name__}: {e} → 改查單日")
+    if tx_close is None:
+        tx_close = _tx_close(_post(FUT_URL, {"down_type": "1", "commodity_id": "TX",
+                                             "queryStartDate": d1, "queryEndDate": d1}), d1)
+    if tx_close is None:
+        raise RuntimeError(f"找不到 {d1} 的台指期近月收盤")
 
-    ymd = d1.replace("/", "")
-    j = _get_json(f"https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX?date={ymd}&type=IND&response=json")
-    data = (j.get("tables") or [{}])[0].get("data") or j.get("data") or []
-    taiex = next(float(r[1].replace(",", "")) for r in data if "發行量加權股價指數" in r[0])
-    return d1, expiry, rows, best[1], taiex
+    # 加權指數收盤: d1 就是今天 → 用同時抓回來的那一份 (回應裡的日期要對得上); 否則補查 d1
+    ymd = _ymd(d1)
+    taiex = None
+    if ymd == today_ymd:
+        try:
+            j = get_ix()
+            if str(j.get("date") or "") == ymd:
+                taiex = _taiex(j)
+        except Exception as e:      # noqa: BLE001
+            print(f"  加權指數 (預先查詢) 失敗: {type(e).__name__}: {e} → 重查")
+    if taiex is None:
+        taiex = _taiex(_get_json(MI_URL.format(ymd)))
+    if taiex is None:
+        raise RuntimeError(f"找不到 {d1} 的加權指數收盤")
+    return d1, expiry, rows, tx_close, taiex
 
 
 # ------------------------------------------------------------------ 產圖

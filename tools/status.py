@@ -11,9 +11,10 @@
 輸出 (GITHUB_OUTPUT 格式):
   target=YYYY/MM/DD
   done=true|false     true = 非交易日, 或該日資料已齊全 → 補位班次可以略過
+                      (齊全 = 信件會標「⚠缺」的項目都有了, 而且 scrape 沒有留下「待重抓」標記)
   reason=...
 """
-import os, sys, json, datetime
+import os, sys, json
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE)
@@ -24,13 +25,7 @@ import report            # noqa: E402  (data_gaps: 與信件標題「⚠缺」�
 
 
 def target_date():
-    now = scrape.now_taipei()
-    d = now.date()
-    if now.hour < 14:
-        d -= datetime.timedelta(days=1)
-        while d.weekday() >= 5:
-            d -= datetime.timedelta(days=1)
-    return d.strftime("%Y/%m/%d")
+    return scrape.target_date(quiet=True)
 
 
 def main():
@@ -40,7 +35,7 @@ def main():
         done, reason = True, f"{t} 非交易日 ({why})"
     else:
         try:
-            rk = json.load(open(os.path.join(BASE, "data", "rank.json"), encoding="utf-8"))
+            rk = json.load(open(os.path.join(scrape.DATA, "rank.json"), encoding="utf-8"))
             have = rk.get("date", "")
         except Exception:
             have = ""
@@ -48,8 +43,20 @@ def main():
             done, reason = False, f"資料日期 {have or '無'} ≠ {t}"
         else:
             gaps = report.data_gaps()
-            done = not gaps
-            reason = f"{t} 資料齊全" if done else f"{t} 仍缺: {'、'.join(gaps)}"
+            # scrape.run 在「這次沒抓齊、晚點再抓會更完整」時, 會在當日狀態留下 retry
+            # (期交所大額交易人還是初版、上市或上櫃行情沒拿到、股期日K沒拿到…)
+            try:
+                idx = json.load(open(os.path.join(scrape.DATA, "index.json"), encoding="utf-8"))
+                retry = ((idx.get("status_log") or {}).get(t) or {}).get("retry", "")
+            except Exception:
+                retry = ""
+            done = not gaps and not retry
+            if done:
+                reason = f"{t} 資料齊全"
+            else:
+                reason = f"{t} " + "; ".join(x for x in (
+                    ("仍缺: " + "、".join(gaps)) if gaps else "",
+                    ("待重抓: " + retry) if retry else "") if x)
     print(f"target={t}")
     print(f"done={'true' if done else 'false'}")
     print(f"reason={reason}")

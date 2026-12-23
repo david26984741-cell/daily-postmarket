@@ -1,9 +1,11 @@
 name: 資料稽核
 
-# 手動觸發, 只讀不寫。輸出:
+# 手動觸發, 只讀不寫 (這個 workflow 沒有 commit 權限)。結果在本次執行的 Summary 與 log:
 #   1. 期交所官方標的清單 vs 本地清單 (有無新掛牌被漏抓 / 已下架)
 #   2. 當日 CSV 中所有非個股商品代碼 (確認沒有個股被誤判)
 #   3. 每檔個股期貨的歷史涵蓋 (首筆 / 末筆 / 筆數), 並列出不完整者
+#   4. 盤點破洞: 部位 / 現股日K / 股期日K 各缺了哪些日子 (不連線; 要補請跑「資料修補」)
+#   5. (選填 sample) 抽查: 隨機挑幾天, 把現有的每一筆跟來源重抓的結果逐筆比對
 
 on:
   workflow_dispatch:
@@ -15,6 +17,21 @@ on:
         description: "只探測每日行情 zip 欄位格式 (診斷股期日K用, 填 yes)"
         required: false
         default: "no"
+      sample:
+        description: "抽查: 隨機挑幾天, 把現有資料跟來源逐筆比對 (0 = 不抽查)"
+        required: false
+        default: "0"
+      kind:
+        description: "抽查哪一組資料"
+        type: choice
+        options: [all, kline, fkline, stocks]
+        default: all
+      start:
+        description: "抽查: 只挑這天以後 YYYY/MM/DD (留空 = 不限)"
+        required: false
+      end:
+        description: "抽查: 只挑這天以前 YYYY/MM/DD (留空 = 不限)"
+        required: false
 
 permissions:
   contents: read
@@ -22,17 +39,39 @@ permissions:
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 90
     env:
       TZ: Asia/Taipei
+      IN_DATE: ${{ github.event.inputs.date }}
+      IN_PROBE: ${{ github.event.inputs.probe_zip }}
+      IN_SAMPLE: ${{ github.event.inputs.sample }}
+      IN_KIND: ${{ github.event.inputs.kind }}
+      IN_START: ${{ github.event.inputs.start }}
+      IN_END: ${{ github.event.inputs.end }}
     steps:
+      # 取「畫面上選的分支」開跑當下的最新版 (平常就是 main)。只讀, 所以在別的分支上跑也不會動到任何東西。
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - name: 執行稽核
         run: |
           ARGS=""
-          if [ -n "${{ github.event.inputs.date }}" ]; then ARGS="--date ${{ github.event.inputs.date }}"; fi
-          if [ "${{ github.event.inputs.probe_zip }}" = "yes" ]; then ARGS="$ARGS --probe-zip"; fi
+          if [ -n "$IN_DATE" ]; then ARGS="--date $IN_DATE"; fi
+          if [ "$IN_PROBE" = "yes" ]; then ARGS="$ARGS --probe-zip"; fi
           python tools/audit.py $ARGS
+
+      - name: 盤點破洞 (不連線)
+        if: env.IN_PROBE != 'yes'
+        run: python tools/repair.py
+
+      - name: 抽查 (現有資料 vs 來源)
+        if: env.IN_PROBE != 'yes' && env.IN_SAMPLE != '' && env.IN_SAMPLE != '0'
+        run: |
+          ARGS="--verify ${IN_KIND:-all} --sample $IN_SAMPLE"
+          if [ -n "$IN_START" ]; then ARGS="$ARGS --start $IN_START"; fi
+          if [ -n "$IN_END" ]; then ARGS="$ARGS --end $IN_END"; fi
+          echo "python tools/repair.py $ARGS"
+          python tools/repair.py $ARGS

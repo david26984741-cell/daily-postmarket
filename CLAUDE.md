@@ -21,35 +21,52 @@ https://david26984741-cell.github.io/daily-postmarket/
 
 ## 部署方式(常見誤區)
 
-- **push 程式碼不會更新網站**。網站只在 workflow 執行時部署(每個 workflow 的
-  deploy 步驟把檔案複製到 _site 再上傳 Pages)。
-- 要立即部署前端修改:手動觸發 `網站部署`(deploy.yml, 2026/11/24 新增), 不必填任何參數。
-  (舊做法是借 kline.yml 跑一次, 已不需要。)
-- 新增 HTML 頁面時,必須把檔名加進**六個** workflow 的「準備網站檔案」cp 清單
-  (deploy.yml / backfill.yml / kline.yml / analysis.yml / txf.yml / fkline.yml),否則不會被部署。
-  (daily.yml 自 2026/11/24 起不再部署, 它的 cp 清單搬到 deploy.yml。)
+- **push 程式碼不會更新網站**。網站只在 `網站部署`(deploy.yml)執行時部署 ——
+  2026/12 起它是**全站唯一會部署的 workflow**(各回補 workflow 的部署步驟都拿掉了)。
+- 自動部署的時機:任何會寫資料的 workflow(每日抓取、各種回補、資料修補、籌碼研究)跑完都會自動觸發一次;
+  main 的 commit 沒變就略過。
+- 要立即部署前端修改:手動觸發 `網站部署`, 不必填任何參數。
+- 網站內容由 `tools/build_site.py` 組出來:自動帶上 repo 根目錄所有 `*.html`、`assets/`、`data/`,
+  把「一天一檔」的個股資料還原成網頁要的「一個代號一個檔」(`data/stocks|kline|fkline/<代號>.json` ——
+  **只存在於部署出去的網站, 不在 repo 裡**), 並產生 `data/strategy610.json`。
+  **新增 HTML 頁面不必再改任何 workflow**(以前要把檔名加進六個 cp 清單)。
 
 ## Workflows(.github/workflows/)
 
 | 檔案 | 用途 | 排程/觸發 | concurrency group |
 |---|---|---|---|
-| daily.yml | 每日抓取(check → scrape 兩個 job;跑完同時觸發 report.yml 寄信與 deploy.yml 部署) | 台北 15:35 主班次、21:35 備援、16~20/22~23 點 :05 補位(資料齊全即略過)(週一~五);可手動指定日期 | daily-postmarket |
-| deploy.yml | 網站部署(main 的 commit 沒變就略過) | daily.yml 跑完自動 + 手動(手動一律部署) | daily-postmarket-deploy |
-| report.yml | 每日股期報告 Email(10 張附圖) | daily.yml 跑完自動 + 手動(force=yes 強制重寄) | daily-postmarket-report |
+| daily.yml | 每日抓取(單一 job:精簡 checkout → `tools/daily.py` → commit;跑完同時觸發 report.yml、deploy.yml、exright_daily.yml) | 台北 15:35 主班次、21:35 備援、16~20/22~23 點 :05 補位(資料齊全即略過)(週一~五);可手動指定日期;`dry_run=yes` = 照常抓但不 commit, 並比對重抓結果與現有資料 | daily-postmarket |
+| deploy.yml | 網站部署(**唯一的部署者**;main 的 commit 沒變就略過) | 會寫資料的 workflow 跑完自動 + 手動(手動一律部署;`dry_run=yes` = 只組站做檢查, 不部署) | daily-postmarket-deploy |
+| report.yml | 每日股期報告 Email(10 張附圖) | daily.yml 跑完自動 + 手動(force=yes 強制重寄;`dry_run=yes` = 只產圖不寄信) | daily-postmarket-report |
+| exright_daily.yml | 除權息當月增量 + 重算還原因子 | daily.yml / kline.yml / repair.yml 跑完自動(main 沒變就略過)+ 手動 | daily-postmarket-exright |
+| exright_backfill.yml | 除權息歷史回補 | 手動(市場 + 起訖月份) | daily-postmarket-exright |
+| repair.yml | 資料修補:盤點破洞 / 向來源補抓缺的日子(`tools/repair.py`) | 手動(mode=盤點 或 補) | daily-postmarket |
+| audit.yml | 資料稽核(**只讀**):清單比對、盤點破洞、抽查現有資料 vs 來源 | 手動(sample=N 抽查 N 天) | (無) |
 | backfill.yml | 回補歷史部位資料 | 手動(起訖日期) | daily-postmarket |
 | kline.yml | 回補現貨日K | 手動(起訖日期) | daily-postmarket-kline |
-| analysis.yml | 籌碼研究分析 | 週日 02:00 UTC + 手動 | daily-postmarket-analysis |
-| txf.yml | 回補台指期近月 | 手動(起訖日期) | daily-postmarket-txf |
 | fkline.yml | 回補股期近月日K | 手動(起訖日期,量大建議分段) | daily-postmarket-fkline |
+| fvol.yml | 回補股期成交量 | 手動(起訖日期) | daily-postmarket-fvol |
+| txf.yml | 回補台指期近月 | 手動(起訖日期) | daily-postmarket-txf |
 | backfill_index.yml | 回補指數期貨大額交易人 | 手動(起訖日期) | daily-postmarket |
 | backfill_txk.yml | 回補指數期貨日K(含夜盤) | 手動(起訖日期+商品) | daily-postmarket |
+| analysis.yml | 籌碼研究分析 | 週日 02:00 UTC + 手動 | daily-postmarket-analysis |
 
 重要細節:
 - Runner 跑在 UTC 且**無視 TZ 環境變數**,所有時間邏輯用 scrape.py 的 `now_taipei()`(utcnow+8h)。
 - 所有 checkout 都設 `ref: main`(取開跑當下最新版)。原因:GitHub 在「觸發那一刻」凍結
   checkout 版本,若在佇列等待期間 main 前進,rebase 會大量衝突導致整批資料丟失(#16 事故)。
-- Commit 步驟有 pkill + 重試迴圈:逾時取消後 python 可能仍在寫檔,必須先強制終結。
-- GitHub cron 是盡力而為,常延遲甚至跳過(2026/07/09 發生過),所以有 21:35 備援班次。
+  例外(2026/12):daily / report / deploy / audit **手動觸發**時用畫面上選的分支
+  (平常就是 main;選別的分支 = 拿那個分支的程式來測, daily/report/deploy 請搭配 `dry_run=yes`)。
+- **所有會寫資料的 workflow 都用同一支 `tools/commit_data.sh` 來 commit**(以前每個 workflow 各抄一份):
+  先終結還在寫檔的程式 → `git add` → 安全檢查(data/ 底下不該有檔案被刪、不該有沒收進去的變更,
+  不過就不 commit)→ push;被拒才 fetch + rebase 重試, 最多 5 次。不用 force push。
+- daily.yml / report.yml / exright_*.yml 用 **sparse checkout**(只取用得到的檔, 整個 repo 600MB+ 要拉 1 分鐘)。
+  程式要讀清單以外的檔時 `datastore` 會自己向 git 要(不會把「沒取出來」當成「不存在」);
+  但**報告(report.yml)新增會讀的檔案/目錄時, 仍要加進它的 sparse 清單**。
+- daily.yml 的「這班要不要跑」用 cron 字串分辨班次, **改 cron 時要一起改**。
+  workflow 名稱「每日盤後資料抓取與部署」**不要改**(report / deploy / exright_daily 都用這個名字掛 workflow_run)。
+- GitHub cron 是盡力而為,常延遲甚至跳過(2026/07/09 發生過),所以有 21:35 備援班次與每小時補位班次。
+- `dry_run` 的執行排在自己的 concurrency group(`…-dryrun`), 不會占用或擠掉正式班次。
 
 ## 資料口徑(全站統一,與 XQ 一致)
 
@@ -64,8 +81,30 @@ https://david26984741-cell.github.io/daily-postmarket/
 ## 檔案地圖
 
 - `scrape.py` — 每日抓取核心。cp950 解碼(「碁」等罕字)、BROWSER_UA(證交所 WAF 擋機器人)、
-  cat6 股期自動發現(2字代號、排除 TX/TE/TF)、臨時休市保護(颱風假不寫入不重建 index)、
-  午夜守衛(台北 <14 時抓前一交易日)、_rank_row 產 data/rank.json(含 price/price_prev)。
+  cat6 股期自動發現(2字代號、排除 TX/TE/TF;判斷式 `is_stock_fut()`, cat5b 指數契約用同一個函式取反)、
+  臨時休市保護(颱風假不寫入不重建 index)、
+  午夜守衛(台北 <14 時抓前一交易日, `target_date()`)、_rank_row 產 data/rank.json(含 price/price_prev)。
+  2026/12:所有來源一開始就同時送出(`net.Prefetch`)、期交所還沒公布時每 45 秒問一次(以前一睡 30 分鐘)、
+  「初版」判定與 `retry` 標記(見已知注意事項)、同一份資料重跑不會改動任何檔。
+- `datastore.py` — **個股三組資料(stocks / kline / fkline)的儲存層**(2026/12)。一個交易日一個檔:
+  `data/days/<組>/<年>/<月>/<YYYYMMDD>.json` + `data/days/<組>/_meta.json`(每個代號的名稱/證券代號/首筆日期)。
+  **讀寫這三組資料一律走 datastore**(`docs` / `load_kind` / `read_day` / `tail` / `Book`), 不要自己開 data/days 底下的檔。
+  內含 sparse checkout 保護、舊格式自動搬遷(逐筆驗證後才刪舊檔)。說明都在檔案開頭的 docstring。
+  指令:`python datastore.py info | verify | migrate | export --out <目錄>`
+  (export = 還原成舊的「一個代號一個檔」, 給自己的腳本用;**不要 export 到 repo 的 data/ 裡**)。
+- `net.py` — 共用連線層:每個網站一條「車道」(期交所 6 條同時、證交所 1 條且間隔 2.5 秒、櫃買 4 條)、
+  快速重試(1/3/6/10 秒)、同一次執行內相同請求只連一次、每個請求的耗時明細(寫進 Actions 的 Summary)。
+- `tools/daily.py` — **每日排程入口**(daily.yml 只呼叫這一支):主抓取 `scrape.run` 與快報 `flash.collect` 同時進行;
+  快報要等主抓取確認「當天真的有開盤」才寫入。
+- `tools/build_site.py` — 組出要部署的網站(deploy.yml 呼叫):複製頁面與資料、由日檔還原每個代號的 JSON、
+  產生策略追蹤 `strategy610.json`、最後做內容檢查(沒過就不部署, 線上維持上一版)。
+- `tools/commit_data.sh` — 所有會寫資料的 workflow 共用的 commit 腳本(安全檢查 + push 重試)。
+- `tools/repair.py` — **資料修補**:不帶參數 = 盤點三組資料的破洞(只讀、不連線);`--fix` = 向來源補抓缺的日子
+  (只補缺的, 既有的值不動);`--verify` = 抽查, 把現有資料跟來源逐筆比對(只讀)。
+  問過來源、來源也沒有的日子記在 `data/days/<組>/_checked.json`, 不會每次重問。
+- `tools/daycheck.py` — daily.yml `dry_run=yes` 用:抓之前先記下當日資料, 抓完逐項比對。
+- `tools/report_images.py` — 報告的四組產圖程式(快報 / 四張圖表 / 四張排行截圖 / 選擇權籌碼)同時跑, 一組失敗不影響其他組。
+- `tools/status.py` — 補位班次用:目標日資料齊全了沒(缺項, 或當日狀態有 `retry` 標記 → 還沒)。
 - `tools/backfill.py` — 回補部位(逐日呼叫 scrape.run,skip_kline=True)。
 - `tools/backfill_kline.py` — 回補日K(每 40 個交易日 flush 一次,防逾時丟失)。
 - `tools/flash.py` + `tools/flash_render.py` — **盤後籌碼快報**(報告第一張圖 `0_盤後籌碼快報.png`,版面仿統一期貨)。
@@ -79,8 +118,10 @@ https://david26984741-cell.github.io/daily-postmarket/
   `help.html`(名詞解釋)、`analysis.html`。
 - `assets/style.css`(html zoom:1.25 全站放大 — Chart.js 內建 tooltip 因此座標會偏移,已停用,
   一律用自製查價視窗)、`assets/app.js`(CATS 導覽/共用工具)。
-- `data/`:stocks/(個股期貨部位,實測最早 2016/07/01)、kline/(現股日K)、fkline/(股期近月日K,
-  期交所行情,前端優先使用)、
+- `data/`:**days/stocks/**(個股期貨部位,連續資料實測自 2016/07/01;另有 2014/01 三個孤立日)、
+  **days/kline/**(現股日K)、**days/fkline/**(股期近月日K,期交所行情,前端優先使用)
+  —— 這三組 2026/12 起是「一天一檔」(見 `datastore.py`);舊的 `data/stocks|kline|fkline/<代號>.json`
+  已不在 repo 裡, 只在部署出去的網站上(由 build_site.py 還原)。`data/strategy610.json` 同樣只在網站上。
   **large_fut_index/<年>.json**(指數期貨大額交易人:TX/TE/TF/XIF/M1F 等非個股契約,
   收錄規則為 cat6 判斷式的嚴格補集)、
   **txk/<年>.json**(指數期貨近月日K,**日盤與夜盤分開**,供回測;
@@ -109,6 +150,20 @@ https://david26984741-cell.github.io/daily-postmarket/
   **2017/07/10 是「當初回補的起點」,不是資料源下限** —
   大額還可往前補到 2010(個股)/2004(指數)。回補約 1,800 個交易日,
   單次執行可能撞 330 分鐘 timeout,需分批;git 歷史也會明顯膨脹。動之前先評估。
+
+- **期交所大額交易人 15:xx 公布的常是「初版」**(實測:2026/12/15~23 每天 15:29~16:05 抓到的版本
+  個股少 14 檔上下、指數契約少約 9 個, 16:16~17:21 之間才換成完整版;12/23 15:29 版 313 檔 / 17 契約, 前一日 327 / 26)。
+  2026/12 起:與前一交易日相比少了 5 檔(含指數契約)以上、且還沒到當天 18:30 → 當日狀態寫
+  「初版, 另 N 檔未更新」並標 `retry` → 每小時的補位班次會再抓, 抓到完整版後標記自動消失。
+  (以前補位班次看到「資料齊全」就略過, 初版要等 21:35 備援班次才被換掉。)
+  門檻在 `scrape.PRELIM_MIN` / `PRELIM_UNTIL`。回補(`--no-retry`)不做這個判定。
+- **index.json 的 `updated_at` 現在是「資料最後一次真的有變動」的時間**, 不是「最後一次跑排程」的時間 ——
+  同一份資料重跑不會產生任何檔案變動, 也就不會多一個 commit、不會重新部署。
+- **現股日K有歷史破洞**(2026/12/23 盤點, 實測):116 天缺上市那一半(每天少約 190 檔;各年 14/24/14/26/12/3/5/8/8/2 天,
+  2017~2026)、3 天整天缺(補行交易的週六 2017/09/30、2018/03/31、2018/12/22)。
+  成因(推測):回補當時證交所那一邊連不上, 舊程式照樣記成 ok。個股部位另有 10 天整天缺
+  (6 個補行交易週六 + 2018/08/16、2019/04/11、2020/08/19、2025/05/13)。
+  **要補:合併後跑「資料修補」workflow(mode=補)**;來源還查不查得到那些日子尚未驗證。
 
 ## 待辦
 
@@ -1080,3 +1135,77 @@ large_fut_index 會長到約 40 MB 並且每天陪著重寫。前端目前尚未
 4. **Playwright 鎖版本**(`PLAYWRIGHT_VERSION: "1.65.2"`, 即當天未鎖版時實際裝到的版本), 相依快取 key 改 `report-deps-<os>-v2-pw<版本>`。
    原本不鎖版本 + 固定 key `v1`:Playwright 每次升版換一版 Chromium, 8 月存的快取早就對不上(推測, 沒看到快取內容)。
 - 沒動的:`data/stocks/` 全史一檔每天整檔重寫(現已 438MB)仍是 repo 膨脹與部署慢的主因, 治本(按年切檔)維持 8/22 的「暫時跳過」。
+
+### 2026/12/23(Claude 雲端 session)— Actions 全面加速:資料改「一天一檔」、平行抓取、單一部署者;新增資料修補與抽查
+使用者要求:「優化目前 action, 讓它速度快 100 倍, 並且確保資料都正確」。
+分支 `claude/focused-allen-in6yi6`(**尚未合併進 main** —— 合併前線上一切照舊)。
+
+**先講結論:整條流程做不到字面上的 100 倍**(GitHub runner 開機、排隊、Pages 部署本身就要幾十秒, 那些不是我們的程式),
+但「我們自己的程式」那幾段確實快了一到兩個數量級。改之前的實測(run #424, 2026/12/23 15:29 班次):
+
+| 階段 | 改之前 | 為什麼慢 |
+|---|---|---|
+| checkout | 56 秒 | 拉整個 repo 600MB+ |
+| scrape.py | 224 秒 | 其中約 190 秒在等櫃買中心逾時;來源一個接一個問 |
+| pip + 策略追蹤 | 20 秒 | 每次現裝 pandas / numpy |
+| 快報 | 31 秒 | 內建 sleep、與主抓取重複問證交所 |
+| commit + push | 36 秒 | 每天重寫 1,185 個全史檔(455MB), push 25MB |
+| **daily 合計** | **370 秒** | 信在 T+446 秒寄出、網站在 T+493 秒更新 |
+
+**做了什麼**
+1. **資料層 `datastore.py`**:stocks / kline / fkline 由「一個代號一個全史檔」改成「一天一檔」(`data/days/`)。
+   每天只新增 3 個小檔(約 60KB)+ 幾個單一 JSON, 不再重寫 455MB。repo 內所有讀寫端都改接 datastore
+   (scrape、回補工具、strategy610、analyze、backtest/base、build_adjfactor、test_exright、audit、report、status)。
+   舊格式由第一個寫入端自動搬遷:逐筆驗證(1,185 檔 / 1,718,003 筆)通過才刪舊檔, 中途被砍掉可以重來。
+2. **連線層 `net.py` + 抓取**:所有來源同時送出、每個網站各自限流、失敗 1/3/6/10 秒快速重試(以前櫃買逾時一等就是幾十秒)、
+   同一次執行相同請求只連一次(主抓取與快報共用)。期交所還沒公布時每 45 秒問一次。
+3. **daily.yml**:單一 job + sparse checkout(只取程式、單一 JSON、近 4 個月日檔, 約 20MB);
+   策略追蹤移到部署時產生, 不必裝 pandas。
+4. **deploy.yml 成為唯一的部署者**:`tools/build_site.py` 由日檔還原每個代號的 JSON(與舊檔逐筆相同)、產生策略追蹤、做內容檢查。
+   各回補 workflow 的部署步驟全部拿掉(改由 workflow_run 自動接 deploy.yml)。pandas / numpy / orjson 裝在快取的 venv。
+5. **report.yml**:matplotlib / Playwright / Chromium / 字型整包快取(平常不必安裝);四組產圖同時跑(`tools/report_images.py`);
+   排行截圖四個分頁同時載入(輸出與原本逐像素相同);選擇權籌碼圖三個來源同時抓。
+6. **exright_daily.yml**:由 15:30 定時(比每日抓取還早, 所以還原因子永遠慢一天)改成「每日抓取跑完才跑」→ 還原因子當天就更新。
+7. **資料正確性**:新增 `tools/repair.py`(盤點 / 補 / 抽查)、`repair.yml`(資料修補)、audit.yml 加盤點與抽查、
+   各 workflow 的 `dry_run`、`tools/daycheck.py`。「初版」判定(見已知注意事項)。
+   抓取時上市 / 上櫃有一邊沒拿到會明講並標 `retry`(舊版照樣寫 ok —— 現股日K那 116 天破洞就是這樣留下來的)。
+
+**怎麼確認資料沒被改壞(全部離線, 在沙箱用真實資料副本)**
+- 搬遷來回:舊檔 → 日檔 → 還原, 1,185 檔 / 1,718,003 筆逐筆嚴格比對(含型別), 不符 0。
+- 建站輸出 vs repo 原檔:未搬遷 / 已搬遷兩種狀態建出來的每個代號 JSON 都與原檔 0 不符;
+  `strategy610.json` 與原本 commit 的版本**逐位元組相同**。
+- 排行:718 個歷史日期 / 187,434 列, 新舊算法 0 不符;現行 rank.json、index.json 完全相同。
+- 讀取端:backtest/base 的籌碼 / 價格(277 萬筆)/ 成交量、analyze 的 46 萬列面板, 新舊完全相同。
+- 報告:`DRY_RUN=1 tools/report.py` 新舊輸出逐位元組相同;指紋(`--sig`)相同;附圖 0~8 逐像素相同。
+- 離線重播(把 12/23 從資料裡抽掉, 用由原資料反推的假來源重抓):8 個情境全過 ——
+  正常、例行(初版被標出來、定版後標記消失)、初版→完整版、上市晚到、期交所晚公布、颱風假(什麼都不寫)、
+  重跑(沒有任何檔案被重寫)、跨年第一個交易日(新年度 / 新月份的檔)。Python 3.11 與 3.13 都過。
+- git 流程演練(本機假遠端):sparse checkout 的每日流程(clone 0.8 秒、push 0.4MB)、
+  push 被拒後 rebase 重推、真的衝突(結束碼 1、遠端不動)、不該有的刪除被擋下、跨年、除權息 workflow。
+- 修補工具:挖洞再補的離線測試 51 項全過(補回來的與原檔逐位元組相同、不相干的代號不會被寫入、
+  舊日子的契約名稱不會蓋掉現在的名稱、來源連不上的日子不會被記成「已確認」)。
+
+**盤點發現的既有破洞**(不是這次造成的, 見已知注意事項):現股日K 116 天缺上市 + 3 天整天缺;個股部位 10 天整天缺;
+股期日K 2 天大量缺(2017/01/13、2025/04/07, 後者可能是真的沒成交)。
+
+**合併進 main 之後會發生什麼**
+- 第一次每日排程會**自動搬遷資料**(一次性, 多花約 30~60 秒, 那個 commit 會刪掉 1,185 個舊檔、新增約 7,300 個日檔)。
+  **先讓每日排程完整跑完一次, 再跑其他回補 / 修補。**
+- 之後跑「資料修補」(mode=補)補回上面的破洞;想確認現有的值對不對 → 「資料稽核」填 sample=30。
+- report / deploy 的快取在 main 上第一次是冷的(會現裝, 與改之前差不多慢), 第二次起才是快的。
+
+**行為改變(要知道)**
+- repo 裡不再有 `data/stocks|kline|fkline/<代號>.json` 與 `data/strategy610.json`(網站上還是有)。
+  自己的腳本要舊格式 → `python datastore.py export --out <repo 以外的目錄>`。
+- `.gitignore` 加了 `/data/stocks/`、`/data/kline/`、`/data/fkline/`、`/data/strategy610.json`(防止還原出來的檔被誤 commit)。
+- 15:xx 的班次現在可能在狀態裡寫「初版」, 之後的補位班次會真的再抓(以前是略過)—— 同一天可能多一個資料 commit。
+- 回補類 workflow 自己不再部署;跑完由 deploy.yml 接手(main 沒變就略過)。
+- `tools/seed_2026-06-23.py` 加了防呆(index.json 已存在就中止 —— 再跑會洗掉歷史)。
+- **家用電腦那個 stash(除權息 / adjprice, 含 scrape.py)pop 的時候會跟這次改寫的 scrape.py 衝突**, 要手動合。
+
+**還沒驗證 / 已知限制**
+- 沙箱連不到期交所 / 證交所 / 櫃買, 以上全是離線驗證。真實連線的部分(各端點是否接受同時 6 條連線、
+  「全部契約」一次查詢與逐商品查詢是否等價、歷史日期的現股行情格式)要靠 GitHub 真機的 dry_run 與合併後的第一次執行確認。
+- `tools/audit.py` 第 1 段(期交所官方清單比對)**原本就是壞的**:它呼叫的 `scrape.STOCK_LIST` / `parse_stock_list`
+  在任何一版 scrape.py 都不存在, 一直只印「無法取得官方清單」。這次沒修(沒有網路看不到那個頁面的格式)。
+- GitHub 排程延遲 / 不來不是程式能解決的。
