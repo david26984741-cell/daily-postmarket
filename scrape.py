@@ -563,15 +563,18 @@ def fetch_twse_quotes(date_yyyymmdd):
 def fetch_tpex_quotes(date_yyyymmdd):
     """上櫃全市場當日行情 (TPEx dailyQuotes, 民國年日期)。回傳格式同 fetch_twse_quotes。
 
-    櫃買中心在 15:15~15:50 常常卡住 (2026/12 的 22 次執行有 10 次遇到, 一卡 45~120 秒,
-    舊版循序重試最長等 190 秒)。這裡用「避險請求」: 7 秒沒回來就再發一份, 最多同時 6 份,
-    誰先回來用誰; 整體最多 90 秒。"""
+    櫃買中心常常卡住 (2026/12 的 22 次執行有 10 次遇到, 一卡 45~120 秒, 舊版循序重試最長等 190 秒)。
+    2026/12/23 21:28 在 GitHub runner 實測 (tools/netprobe.py): 連續 6 次請求有 3 次不成 ——
+    2 次連上了但 30 秒等不到回應、1 次下載到一半停住; 成功的 6 次花 4.7~15.3 秒 (多數 5 秒上下);
+    同時發 3 份則 3 份都在 6 秒內回來。卡住的是「那一條連線」, 不是整個網站。
+    所以用「避險請求」: 一開始就發 2 份, 之後每 4 秒還沒有結果再加發一份, 最多同時 6 份,
+    誰先完整回來用誰; 整體最多 90 秒。"""
     roc = f"{int(date_yyyymmdd[:4])-1911}/{date_yyyymmdd[4:6]}/{date_yyyymmdd[6:]}"
     obj = None
     for i in range(2):
         try:
             obj = json.loads(http_get(TPEX_DQ, {"date": roc, "response": "json"}, headers=TPEX_HDR,
-                                      timeout=45, deadline=90 if i == 0 else 30, hedge=(7, 6),
+                                      timeout=45, deadline=90 if i == 0 else 30, hedge=(4, 6, 2),
                                       fresh=(i > 0), label="櫃買 全市場行情"))
             break
         except Exception as e:

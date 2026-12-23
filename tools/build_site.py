@@ -21,7 +21,7 @@
 
 結束碼: 0 = 可以部署; 1 = 內容檢查沒過 (不要部署, 線上維持上一版)。
 """
-import os, sys, json, time, shutil, argparse, subprocess, datetime
+import os, gc, sys, json, time, shutil, argparse, subprocess, datetime
 import multiprocessing as mp
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -260,6 +260,7 @@ def main():
     ap.add_argument("--no-strategy", action="store_true", help="不產生 strategy610.json (測試用)")
     ap.add_argument("--strategy-fallback", default="", help="策略追蹤算不出來時, 沿用這個網址的上一份")
     a = ap.parse_args()
+    gc.disable()        # 一次性的批次工作 (子行程也繼承): 幾百萬個 JSON 物件不必讓循環垃圾回收一掃再掃
 
     out = os.path.abspath(a.out)
     if os.path.isdir(out):

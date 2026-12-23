@@ -14,7 +14,7 @@
   「最後一次入榜日+3個交易日」(續抱、不重複買進);連續3日未入榜於第3日【收盤】賣出;賣出後再入榜隔日開盤重買。
 價格每筆整筆同一來源:股期近月優先,缺漏退現股。成本忽略。
 """
-import os, sys, json
+import os, gc, sys, json
 from collections import defaultdict
 import numpy as np, pandas as pd
 
@@ -245,4 +245,6 @@ if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", help="輸出檔 (預設 data/strategy610.json)")
+    # 一次性的批次計算: 關掉循環垃圾回收 (全史幾百萬個物件, 回收器每一輪都白掃; 實測快三到四成, 結果相同)。
+    gc.disable()
     build(ap.parse_args().out)

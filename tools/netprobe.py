@@ -100,7 +100,7 @@ def fmt(r):
     return "  ".join(cells) + f"  {total:6.2f}  {res}"
 
 
-def probe(key, title, url, headers, rounds, burst):
+def probe(key, title, url, headers, rounds, burst, max_addrs=3):
     u = urlsplit(url)
     host = u.hostname
     path = u.path + ("?" + u.query if u.query else "")
@@ -117,6 +117,9 @@ def probe(key, title, url, headers, rounds, burst):
             addrs.append((fam, sa))
     print(f"  DNS ({time.monotonic() - t:.2f}s) 解析出 {len(addrs)} 個位址: "
           + ", ".join(f"{sa[0]} ({'IPv6' if fam == socket.AF_INET6 else 'IPv4'})" for fam, sa in addrs))
+    if max_addrs and len(addrs) > max_addrs:
+        print(f"  (只測前 {max_addrs} 個, 不要一次對人家發太多請求)")
+        addrs = addrs[:max_addrs]
     print(f"  {'位址':<40}{'次':>2}  {'連線':>4}  {' TLS':>5}  {'等回應':>4}  {'下載':>4}  {'合計':>4}  結果")
     ok = bad = 0
     stuck = {}
@@ -170,6 +173,7 @@ def main():
     ap.add_argument("--host", choices=["tpex", "twse", "taifex", "all"], default="all")
     ap.add_argument("--rounds", type=int, default=3, help="每個位址連幾次 (預設 3)")
     ap.add_argument("--burst", type=int, default=3, help="同時發幾份 (預設 3; 0 = 不測)")
+    ap.add_argument("--max-addrs", type=int, default=3, help="每個網站最多測幾個位址 (預設 3; 0 = 全部)")
     ap.add_argument("--date", help="查詢用的日期 YYYY/MM/DD (預設 = 資料庫最新日)")
     a = ap.parse_args()
     date = a.date
@@ -185,7 +189,7 @@ def main():
     rows = []
     for key in (tg if a.host == "all" else [a.host]):
         title, url, headers = tg[key]
-        rows.append((title, probe(key, title, url, headers, max(1, a.rounds), max(0, a.burst))))
+        rows.append((title, probe(key, title, url, headers, max(1, a.rounds), max(0, a.burst), max(0, a.max_addrs))))
     summ = os.environ.get("GITHUB_STEP_SUMMARY")
     if summ:
         with open(summ, "a", encoding="utf-8") as f:

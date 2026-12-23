@@ -180,9 +180,9 @@ def _brief(e):
     return s[:80]
 
 
-def _hedged(fn, delay, n, t_end):
-    """同一個請求最多同時發 n 份: 每等 delay 秒還沒有結果就再發一份; 某一份失敗也立刻補發。
-    第一個成功的就用; 全部失敗或超過時限才算失敗。回傳 (結果, 發了幾份)。"""
+def _hedged(fn, delay, n, t_end, first=1):
+    """同一個請求最多同時發 n 份: 一開始先發 first 份, 之後每等 delay 秒還沒有結果就再發一份;
+    某一份失敗也立刻補發。第一個成功的就用; 全部失敗或超過時限才算失敗。回傳 (結果, 發了幾份)。"""
     q = queue.Queue()
 
     def worker():
@@ -199,7 +199,8 @@ def _hedged(fn, delay, n, t_end):
         started += 1
         threading.Thread(target=worker, daemon=True).start()
 
-    launch()
+    for _ in range(max(1, min(int(first), n))):
+        launch()
     while True:
         left = t_end - time.monotonic()
         if left <= 0:
@@ -249,7 +250,7 @@ def request(url, params=None, data=None, headers=None, big5=False, timeout=30, t
     timeout   每次 socket 動作 (連線 / 讀一段) 的上限秒數
     deadline  這個請求「含重試」總共最多花幾秒 (從輪到它開始算, 排隊等車道的時間不計)
     tries     暫時性錯誤最多試幾次 (hedge 模式下 = 最多同時發幾份由 hedge 決定, tries 不用)
-    hedge     (幾秒沒回應就加發一份, 最多幾份)
+    hedge     (幾秒沒回應就加發一份, 最多幾份[, 一開始先發幾份 — 預設 1])
     cache     同一次執行內相同請求直接重用回應 (None = 依 net.CACHE);
               fresh=True 表示這次一定要重新發 (輪詢「公布了沒」用)
     big5      以 cp950 解碼 (期交所下載檔; cp950 是 Big5 超集, 「碁」「堃」等罕字才不會變亂碼)
@@ -294,7 +295,8 @@ def request(url, params=None, data=None, headers=None, big5=False, timeout=30, t
             t0 = time.monotonic()                # 輪到了: 耗時與整體時限從這裡起算
             t_end = t0 + deadline
             if hedge:
-                raw, n_try = _hedged(lambda: _once(url, body, h, timeout, t_end), hedge[0], hedge[1], t_end)
+                raw, n_try = _hedged(lambda: _once(url, body, h, timeout, t_end), hedge[0], hedge[1], t_end,
+                                     hedge[2] if len(hedge) > 2 else 1)
             else:
                 last = None
                 raw = None

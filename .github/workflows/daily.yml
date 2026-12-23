@@ -139,5 +139,10 @@ jobs:
           python tools/daily.py $ARGS
           MS=$(( $(date +%s%3N) - T0 ))
           echo "第二次抓取 (資料已是一天一檔): $((MS / 1000)).$(printf '%03d' $((MS % 1000))) 秒" | tee -a "$GITHUB_STEP_SUMMARY"
+          # 第一次的結果上一步已經 git add 了; 這裡看第二次有沒有再改動任何檔。
+          # 同一份資料重抓不該有變動 —— 補位 / 備援班次就是靠這一點才不會多出空的 commit 與部署。
+          N=$( { git diff --name-only -- data/; git ls-files --others --exclude-standard -- data/; } | sort -u | wc -l )
+          echo "第二次抓取改動的檔案數: $N (期望 0; 來源在兩次之間剛好更新時例外)" | tee -a "$GITHUB_STEP_SUMMARY"
+          { git diff --stat -- data/ | tail -15; git ls-files --others --exclude-standard -- data/ | head -15; } || true
 
 # 之後: report.yml (寄信) 與 deploy.yml (網站部署) 在本 workflow 結束時同時被觸發、互不等待。

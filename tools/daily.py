@@ -111,17 +111,19 @@ def main():
     total = time.time() - t0
     status = dict(scrape.LAST_RUN.get("status") or {})
     wrote = bool(scrape.LAST_RUN.get("wrote"))
+    what = ("沒有寫入" if not wrote else
+            "資料有更新" if scrape.LAST_RUN.get("changed") else "內容與現有的相同, 沒有檔案變動")
     print(flush=True)
     print(net.summary(), flush=True)
     fs = flash_state
-    print(f"[daily] {D}  主抓取 {t_scrape:.1f}s ({'有寫入' if wrote else '沒有寫入'})"
+    print(f"[daily] {D}  主抓取 {t_scrape:.1f}s ({what})"
           f" · 快報 {('%.1fs' % fs['sec']) if fs['sec'] is not None else '未執行'}"
           f"{'' if fs['err'] is None else ' (失敗)'} · 合計 {total:.1f}s", flush=True)
 
     md = [f"### 每日抓取 {D}", "",
           f"- 合計 **{total:.1f} 秒** (主抓取 {t_scrape:.1f} 秒"
           + (f"、快報 {fs['sec']:.1f} 秒" if fs["sec"] is not None else "") + ", 兩者同時進行)",
-          f"- 交易日: {'是' if trading else '否 (' + why + ')'} · 主抓取{'有' if wrote else '沒有'}寫入"
+          f"- 交易日: {'是' if trading else '否 (' + why + ')'} · 主抓取: {what}"
           + (f" · ⚠ 主抓取例外: {err}" if err else "")
           + (f" · ⚠ 快報失敗: {fs['err']}" if fs["err"] else "")]
     if status:
