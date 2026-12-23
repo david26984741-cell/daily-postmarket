@@ -1,6 +1,6 @@
 {
  "source": "TPEX",
- "updated_at": "2026-12-22",
+ "updated_at": "2026-12-23",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -89841,6 +89841,15 @@
    "ref_price": 39.3,
    "value": 1.0,
    "type": "除息"
+  },
+  {
+   "date": "2026/12/24",
+   "sid": "6231",
+   "name": "系微",
+   "pre_close": 285.0,
+   "ref_price": 279.67,
+   "value": 5.330291,
+   "type": "除權"
   }
  ]
 }
