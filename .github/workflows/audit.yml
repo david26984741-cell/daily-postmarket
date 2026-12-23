@@ -7,6 +7,8 @@ name: 資料稽核
 #   4. 盤點破洞: 部位 / 現股日K / 股期日K 各缺了哪些日子 (不連線; 要補請跑「資料修補」)
 #   5. (選填 sample) 抽查: 隨機挑幾天, 把現有的每一筆跟來源重抓的結果逐筆比對
 #   另: probe_net=yes → 只做連線診斷 (每日抓取變慢時看是哪個來源、卡在連線的哪一段)
+#       try_fix=N    → 試補: 真的向來源補抓最近 N 個缺的日子, 但只留在這台 runner 上, 不存回 repo
+#                      (正式補之前先看「來源還有沒有這些日子、補不補得回來」; 正式補請跑「資料修補」)
 
 on:
   workflow_dispatch:
@@ -32,11 +34,15 @@ on:
         options: [all, kline, fkline, stocks]
         default: all
       start:
-        description: "抽查: 只挑這天以後 YYYY/MM/DD (留空 = 不限)"
+        description: "抽查 / 試補: 只挑這天以後 YYYY/MM/DD (留空 = 不限)"
         required: false
       end:
-        description: "抽查: 只挑這天以前 YYYY/MM/DD (留空 = 不限)"
+        description: "抽查 / 試補: 只挑這天以前 YYYY/MM/DD (留空 = 不限)"
         required: false
+      try_fix:
+        description: "試補 (不存回 repo): 每組資料最多試補幾個缺的日子 (0 = 不試)"
+        required: false
+        default: "0"
 
 permissions:
   contents: read
@@ -54,6 +60,7 @@ jobs:
       IN_KIND: ${{ github.event.inputs.kind }}
       IN_START: ${{ github.event.inputs.start }}
       IN_END: ${{ github.event.inputs.end }}
+      IN_TRY: ${{ github.event.inputs.try_fix }}
     steps:
       # 取「畫面上選的分支」開跑當下的最新版 (平常就是 main)。只讀, 所以在別的分支上跑也不會動到任何東西。
       - uses: actions/checkout@v4
@@ -86,3 +93,14 @@ jobs:
           if [ -n "$IN_END" ]; then ARGS="$ARGS --end $IN_END"; fi
           echo "python tools/repair.py $ARGS"
           python tools/repair.py $ARGS
+
+      # 試補: 跟「資料修補」(mode=補) 走同一支程式、同一條路, 差別只在這裡沒有 commit 步驟
+      # (本 workflow 只有讀取權限, 想推也推不上去) —— 補出來的東西隨這台 runner 一起消失。
+      - name: 試補 (不存回 repo — 只看來源還有沒有這些日子)
+        if: env.IN_PROBE != 'yes' && env.IN_PROBE_NET != 'yes' && env.IN_TRY != '' && env.IN_TRY != '0'
+        run: |
+          ARGS="--fix ${IN_KIND:-all} --limit $IN_TRY"
+          if [ -n "$IN_START" ]; then ARGS="$ARGS --start $IN_START"; fi
+          if [ -n "$IN_END" ]; then ARGS="$ARGS --end $IN_END"; fi
+          python tools/repair.py $ARGS
+          echo "試補結束: 以上的變更只存在這台 runner 上, 沒有 commit、沒有推任何東西。正式補請跑「資料修補」(mode=補)。" | tee -a "$GITHUB_STEP_SUMMARY"
