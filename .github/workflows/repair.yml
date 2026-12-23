@@ -1,7 +1,7 @@
 name: 資料修補
 
 # 盤點個股三組資料 (部位 / 現股日K / 股期日K) 的破洞, 並向來源補抓。
-# 手動觸發。工具說明見 tools/repair.py 開頭。
+# 手動觸發, 另外每週六自動跑一次「補」(見下面 schedule)。工具說明見 tools/repair.py 開頭。
 #
 #   mode = 盤點   只讀、不連線。列出每一組缺了哪些日子 (結果在本次執行的 Summary)。
 #   mode = 補     向來源補抓缺的日子 → 自動 commit → 網站自動部署、還原因子自動重算。
@@ -11,6 +11,14 @@ name: 資料修補
 # 想知道「現有的值對不對」(而不是缺不缺) → 用「資料稽核」的抽查 (只讀, 把現有資料跟來源逐筆比對)。
 
 on:
+  # 每週六 12:20 (台北) 自動補一次 = mode 補、三組都看、每組最多 40 天。
+  # 用意: 破洞不管是怎麼來的 (回補時來源連不上、哪一天排程沒抓齊又過了每日抓取會回頭補的 10 個交易日),
+  #       最慢一週內被發現並補上, 不必等人想到來按。
+  # 平常沒有破洞 → 只做盤點 (不連線)、不會有 commit。
+  # 有破洞但來源這次沒有完整回答 → 這次執行標成失敗 (GitHub 會寄通知), 已補到的照樣 commit, 下週再試。
+  # 排在週六中午: 週五晚上的每日抓取常被 GitHub 拖到週六清晨才跑, 避開它。
+  schedule:
+    - cron: "20 4 * * 6"
   workflow_dispatch:
     inputs:
       mode:
@@ -55,11 +63,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 300
     env:
-      IN_MODE: ${{ github.event.inputs.mode }}
-      IN_KIND: ${{ github.event.inputs.kind }}
+      # 排程觸發時沒有 inputs → 固定用: 補 / 三組都看 / 每組最多 40 天
+      IN_MODE: ${{ github.event_name == 'schedule' && '補' || github.event.inputs.mode }}
+      IN_KIND: ${{ github.event_name == 'schedule' && 'all' || github.event.inputs.kind }}
       IN_START: ${{ github.event.inputs.start }}
       IN_END: ${{ github.event.inputs.end }}
-      IN_LIMIT: ${{ github.event.inputs.limit }}
+      IN_LIMIT: ${{ github.event_name == 'schedule' && '40' || github.event.inputs.limit }}
       IN_MINOR: ${{ github.event.inputs.minor }}
       IN_OVERWRITE: ${{ github.event.inputs.overwrite }}
     steps:
@@ -72,7 +81,20 @@ jobs:
         with:
           python-version: "3.11"
 
+      # 資料還是舊格式 (合併後每日抓取還沒跑過、還沒搬成一天一檔) 時, 排程那一次先不做 ——
+      # 一次性的搬遷留給每日抓取。手動觸發不受這個限制。
+      - name: (排程) 資料搬遷完了沒
+        id: gate
+        run: |
+          if [ "${{ github.event_name }}" = "schedule" ] && [ ! -f data/days/stocks/_meta.json ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "資料還沒搬成一天一檔 (每日抓取還沒在新版跑過) → 這次略過" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: 執行
+        if: steps.gate.outputs.run == 'true'
         run: |
           ARGS=""
           if [ -n "$IN_START" ]; then ARGS="$ARGS --start $IN_START"; fi
@@ -82,6 +104,8 @@ jobs:
               ARGS="--fix $IN_KIND $ARGS --limit ${IN_LIMIT:-200}"
               if [ "$IN_MINOR" = "yes" ]; then ARGS="$ARGS --minor"; fi
               if [ "$IN_OVERWRITE" = "yes" ]; then ARGS="$ARGS --overwrite"; fi
+              # 排程: 有日子來源沒有完整回答 → 結束碼非 0, 讓這次執行顯示失敗 (下一步照樣把已補到的 commit)
+              if [ "${{ github.event_name }}" = "schedule" ]; then ARGS="$ARGS --strict"; fi
               ;;
             *)
               if [ "$IN_KIND" != "all" ]; then ARGS="--kind $IN_KIND $ARGS"; fi
@@ -92,5 +116,5 @@ jobs:
 
       # 被取消 / 逾時也把已補的收起來 (每補一天就落地一次)。
       - name: Commit 修補結果
-        if: always() && env.IN_MODE == '補'
+        if: always() && steps.gate.outputs.run == 'true' && env.IN_MODE == '補'
         run: bash tools/commit_data.sh "資料修補 ${IN_KIND} $(date -u -d '+8 hour' '+%Y/%m/%d %H:%M') (台北)" tools/repair.py

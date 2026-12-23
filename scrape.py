@@ -961,10 +961,12 @@ def _prev_index_codes(date_slash):
     return set(doc["records"][max(ds)]) if ds else set()
 
 
-def run(date_slash, no_retry=False, skip_kline=False, force_day=False):
+def run(date_slash, no_retry=False, skip_kline=False, force_day=False, keep_retry=False):
     """skip_kline: 部位回補時略過日K (日K有專屬回補工具, 併跑徒增請求)。
     force_day:  不檢查「是不是交易日」(週末 / holidays.txt)。只給 tools/repair.py 補早年的補行交易日 (補班週六) 用,
-                它只對「其他資料已證實有開盤」的日子這樣呼叫。每日排程與一般回補都不傳 → 行為不變。"""
+                它只對「其他資料已證實有開盤」的日子這樣呼叫。每日排程與一般回補都不傳 → 行為不變。
+    keep_retry: no_retry=True 時也照樣留下 retry 標記。只給 tools/daily.py「回頭補前幾天」用:
+                過去的日子不必等期交所公布 (no_retry), 但這次若還是沒抓齊, 下一班要知道再試。"""
     yyyymmdd = date_slash.replace("/", "")
     status = {}
     retry = []            # 這次沒抓齊、值得補位班次再抓的項目
@@ -1254,8 +1256,8 @@ def run(date_slash, no_retry=False, skip_kline=False, force_day=False):
     n_days = book.flush()               # 個股三組資料落地 (每組一個日檔); 內容沒變的不會重寫
     LAST_RUN["wrote"] = True
     # retry: 給 tools/status.py 看的「這一天還有東西沒抓齊」清單 — 補位班次看到就會再跑一次。
-    # 只在例行抓當天時標 (回補舊日期不標)。
-    if retry and not no_retry:
+    # 只在例行抓當天、或每日排程回頭補前幾天 (keep_retry) 時標; 一般回補舊日期不標。
+    if retry and (keep_retry or not no_retry):
         status["retry"] = ",".join(retry)
 
     # --- 更新 index.json (供前端讀取) ---

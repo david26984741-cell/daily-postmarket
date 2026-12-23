@@ -479,6 +479,8 @@ def main():
     ap.add_argument("--minor", action="store_true", help="零星缺的日子也處理")
     ap.add_argument("--overwrite", action="store_true", help="kline/fkline: 與來源不同的既有值改用來源的")
     ap.add_argument("--recheck", action="store_true", help="已確認過的日子也重新處理")
+    ap.add_argument("--strict", action="store_true",
+                    help="--fix 時: 有日子來源沒有完整回答 → 結束碼 3 (每週排程用, 讓那次執行顯示失敗、GitHub 寄通知)")
     a = ap.parse_args()
 
     if a.fix and a.verify:
@@ -524,6 +526,9 @@ def main():
     if total["days"]:
         log("--- 補完後重新盤點 ---")
         audit(kinds, cal, a)
+    if a.strict and total["fail"]:
+        log(f"✗ {total['fail']} 天來源沒有完整回答 → 結束碼 3 (已補到的照樣保留; 再跑一次會重試)")
+        return 3
     return 0
 
 
