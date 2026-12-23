@@ -145,4 +145,20 @@ jobs:
           echo "第二次抓取改動的檔案數: $N (期望 0; 來源在兩次之間剛好更新時例外)" | tee -a "$GITHUB_STEP_SUMMARY"
           { git diff --stat -- data/ | tail -15; git ls-files --others --exclude-standard -- data/ | head -15; } || true
 
+      # 把這次的變更照正式流程收成 commit (同一支 tools/commit_data.sh、同樣的安全檢查), 但不推。
+      # 用意: 「合併後第一次」那個搬遷 commit (刪掉舊的每檔 JSON、加入幾千個日檔) 在真機上收不收得進去, 在這裡先看到。
+      # 保險: 先讓這台機器根本推不出去 (拿掉存取權杖、把推送位址改成不存在的), 再加上腳本自己的 NO_PUSH。
+      - name: (測試) 收成 commit 但不推
+        if: steps.plan.outputs.run == 'true' && env.IN_DRY == 'yes'
+        run: |
+          git config --local --unset-all http.https://github.com/.extraheader || true
+          git remote set-url --push origin "https://dry-run.invalid/no-push.git"
+          T0=$(date +%s%3N)
+          NO_PUSH=1 bash tools/commit_data.sh "dry_run 測試 (不會推上去)"
+          MS=$(( $(date +%s%3N) - T0 ))
+          echo "收成 commit 但不推: $((MS / 1000)).$(printf '%03d' $((MS % 1000))) 秒, 安全檢查通過" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "--- 這個 commit 裡各類變更的檔數 (A 新增 / M 修改 / D 刪除):"
+          git show --no-renames --name-status --format= HEAD | cut -f1 | sort | uniq -c
+          echo "--- commit 之後 data/ 底下還沒收進去的變更 (期望 0): $(git status --porcelain --untracked-files=all -- data/ | wc -l)"
+
 # 之後: report.yml (寄信) 與 deploy.yml (網站部署) 在本 workflow 結束時同時被觸發、互不等待。

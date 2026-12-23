@@ -6,6 +6,8 @@
 # 環境變數:
 #        PUSH_BRANCH   推到哪個分支 (預設 main; 只有測試時才會改)
 #        COMMIT_PATHS  要收的路徑 (預設 data/; 空白分隔)
+#        NO_PUSH=1     只做到 commit 為止, 不推 (daily.yml 的 dry_run 用: 在真機上確認「收得進去、安全檢查會過」,
+#                      並量出推的時候要傳多少)。commit 只留在那台機器上。
 #
 # 做的事與順序:
 #   1. git add 全部資料變更 (--sparse: 精簡 checkout 下, 新月份/新年度的檔在原本的範圍之外也要收得進去)
@@ -47,7 +49,8 @@ stage() {
 check() {
   local del left
   # 被刪掉的檔: 只允許「搬遷」刪掉的舊格式檔, 而且對應的日檔目錄必須已經存在
-  del=$(git diff --cached --name-only --diff-filter=D -- data/ || true)
+  # --no-renames: 不做「改名」判斷 —— 否則被刪的檔若剛好與某個新檔內容相同, 會被當成改名而不在刪除清單裡
+  del=$(git diff --cached --no-renames --name-only --diff-filter=D -- data/ || true)
   if [ -n "$del" ]; then
     local bad
     bad=$(printf '%s\n' "$del" | grep -Ev '^data/(stocks|kline|fkline)/[^/]+\.json$|^data/strategy610\.json$' || true)
@@ -82,6 +85,14 @@ fi
 git commit -q -m "$MSG"
 echo "commit: $(git log -1 --format='%h %s')  ($(git show --no-renames --shortstat --format= HEAD | sed 's/^ *//'))"
 
+if [ "${NO_PUSH:-}" = "1" ]; then
+  # 推的時候要傳的量 (不含 --thin, 所以是上限; 精簡 checkout 下也不必向遠端要任何東西)
+  T0=$(date +%s)
+  SZ=$(printf 'HEAD\n^HEAD~1\n' | git pack-objects --stdout --revs -q | wc -c)
+  echo "NO_PUSH=1: 只 commit 在這台機器上, 沒有推。若要推: 約 $((SZ / 1024)) KB (打包 $(( $(date +%s) - T0 )) 秒)"
+  exit 0
+fi
+
 for i in 1 2 3 4 5; do
   # 有程式在 commit 之後又寫了檔 (逾時取消的情況) → 補收
   stage
@@ -89,6 +100,7 @@ for i in 1 2 3 4 5; do
     check || { git reset -q; exit 1; }
     git commit -q -m "$MSG (補收)"
   fi
+  if [ "${NO_PUSH:-}" = "1" ]; then exit 0; fi       # 第二道: 不管怎麼走到這裡, NO_PUSH 就是不推
   if git push -q origin "HEAD:$BR"; then
     echo "已推上 $BR: $(git rev-parse --short HEAD)"
     exit 0
