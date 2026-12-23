@@ -581,6 +581,11 @@ def fetch_tpex_quotes(date_yyyymmdd):
             log(f"  TPEx 行情錯誤(第{i+1}/2次): {e}")
     if obj is None:
         return {}, {}, "error"
+    return parse_tpex_quotes(obj, date_yyyymmdd)
+
+
+def parse_tpex_quotes(obj, date_yyyymmdd):
+    """櫃買行情回應 (JSON 物件) → (行情, 名稱對照, 狀態)。與抓取分開, tools/netprobe.py 比較不同查法時共用。"""
     out, names = {}, {}
     rd = str(obj.get("date") or "")
     if len(rd) == 8 and rd.isdigit() and rd != date_yyyymmdd:
