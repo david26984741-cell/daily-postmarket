@@ -300,11 +300,16 @@ def fix_stocks(d, g, a):
     ident = {c: (e.get("name"), e.get("sid")) for c, e in datastore.meta("stocks").items()}
     trading, _why = scrape.is_trading_day(d)
     scrape.run(d, no_retry=True, skip_kline=True, force_day=not trading)
-    # 舊日子的 CSV 帶的是「當年」的商品名稱 → 既有代號的名稱 / 證券代號一律維持現在的 (只有全新的代號才用它的)
+    # 舊日子的 CSV 帶的是「當年」的商品名稱 → 既有代號的名稱 / 證券代號一律維持現在的 (只有全新的代號才用它的)。
+    # 例外: 原本沒有證券代號、這次靠當年的現股名稱查到了 (多半是已下市的股期) → 留下查到的,
+    # 與 stock_map.json 一致 (scrape.run 會把它寫進 stock_map)。
     m = datastore.meta("stocks")
     for c, (name, sid) in ident.items():
-        if c in m and (m[c].get("name"), m[c].get("sid")) != (name, sid):
-            datastore.note("stocks", c, name=name, sid=sid)
+        if c not in m:
+            continue
+        keep_sid = sid or m[c].get("sid") or ""
+        if (m[c].get("name"), m[c].get("sid") or "") != (name, keep_sid):
+            datastore.note("stocks", c, name=name, sid=keep_sid)
     datastore.save_meta("stocks")
     st = str((scrape.LAST_RUN.get("status") or {}).get("stocks", ""))
     after = datastore.read_day("stocks", d, raw=True) or {}

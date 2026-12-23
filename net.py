@@ -180,7 +180,7 @@ def _brief(e):
     return s[:80]
 
 
-def _hedged(fn, delay, n, t_end, first=1):
+def _hedged(fn, delay, n, t_end, first=1, count=None):
     """同一個請求最多同時發 n 份: 一開始先發 first 份, 之後每等 delay 秒還沒有結果就再發一份;
     某一份失敗也立刻補發。第一個成功的就用; 全部失敗或超過時限才算失敗。回傳 (結果, 發了幾份)。"""
     q = queue.Queue()
@@ -197,6 +197,8 @@ def _hedged(fn, delay, n, t_end, first=1):
     def launch():
         nonlocal started
         started += 1
+        if count is not None:
+            count[0] = started          # 失敗時呼叫端也看得到總共發了幾份
         threading.Thread(target=worker, daemon=True).start()
 
     for _ in range(max(1, min(int(first), n))):
@@ -295,8 +297,12 @@ def request(url, params=None, data=None, headers=None, big5=False, timeout=30, t
             t0 = time.monotonic()                # 輪到了: 耗時與整體時限從這裡起算
             t_end = t0 + deadline
             if hedge:
-                raw, n_try = _hedged(lambda: _once(url, body, h, timeout, t_end), hedge[0], hedge[1], t_end,
-                                     hedge[2] if len(hedge) > 2 else 1)
+                cnt = [0]
+                try:
+                    raw, _ = _hedged(lambda: _once(url, body, h, timeout, t_end), hedge[0], hedge[1], t_end,
+                                     hedge[2] if len(hedge) > 2 else 1, cnt)
+                finally:
+                    n_try = cnt[0]
             else:
                 last = None
                 raw = None

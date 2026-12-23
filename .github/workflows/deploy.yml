@@ -81,11 +81,66 @@ jobs:
             echo "yes=true" >> "$GITHUB_OUTPUT"
           fi
 
-      # 正式部署一律用剛才讀到的 main; dry_run 用畫面上選的分支 (測試那個分支的建站程式)
-      - uses: actions/checkout@v4
+      # ---- 取出 repo: 留著上一次的 git 物件, 只向 GitHub 補差異 ----
+      # 每次都重新下載整個 repo 是部署裡最慢的一步 (2026/12/23 實測 55~80 秒, 幾乎全花在 fetch)。
+      # 作法: 把 .git 存進快取; 還原之後 actions/checkout 會沿用它 (它本來就支援「目錄裡已經有 repo」),
+      # 只下載「上一次之後才有的東西」。一週存一次、每月重來一次 (免得越積越大)。
+      # ⚠「讓上一次的 commit 成為協商起點」那一步不能少: checkout 用 commit 編號取出時不會留下任何 refs,
+      #   而 git 只拿 refs/ 底下的東西去跟對方比對 —— 少了它, 有快取也照樣整包重抓
+      #   (2026/12/23 實測同一組 commit: 沒有 ref 59 秒, 有 ref 9 秒)。
+      # 壞掉了怎麼辦: 還原出來的東西不能用 → 當作沒有快取; 沿用它取出失敗 → 清掉、完整下載一次。都不會擋部署。
+      # 要強制重來: 把 key 的 v1 改成 v2。
+      - name: git 快取鍵
+        id: gk
         if: steps.go.outputs.yes == 'true'
+        run: |
+          echo "key=deploy-git-v1-$(date -u +%Y-%m)-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+          echo "prefix=deploy-git-v1-$(date -u +%Y-%m)-" >> "$GITHUB_OUTPUT"
+
+      - name: 上一次的 git 物件 (快取)
+        id: gitc
+        if: steps.go.outputs.yes == 'true'
+        uses: actions/cache/restore@v4
         with:
-          ref: ${{ github.event.inputs.dry_run == 'yes' && github.ref_name || steps.head.outputs.sha }}
+          path: .git
+          key: ${{ steps.gk.outputs.key }}
+          restore-keys: |
+            ${{ steps.gk.outputs.prefix }}
+
+      - name: 讓上一次的 commit 成為協商起點
+        if: steps.go.outputs.yes == 'true'
+        run: |
+          if [ -d .git ] && PREV=$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null); then
+            git update-ref refs/cache/prev "$PREV"
+            echo "沿用上一次的 git 物件: 上次取出的是 ${PREV:0:8}, .git $(du -sh .git | cut -f1)"
+          else
+            rm -rf .git
+            echo "沒有可用的 git 快取 → 這次完整下載"
+          fi
+
+      # 正式部署一律用剛才讀到的 main; dry_run 用畫面上選的分支當下的 commit (測試那個分支的建站程式)。
+      # 兩種都用 commit 編號取出 —— dry_run 測到的就是正式部署走的那條路。
+      # persist-credentials: false → 存取權杖不留在 .git/config 裡 (後面沒有步驟需要它, 而且 .git 會被存進快取)。
+      - uses: actions/checkout@v4
+        id: co
+        if: steps.go.outputs.yes == 'true'
+        continue-on-error: true
+        with:
+          ref: ${{ github.event.inputs.dry_run == 'yes' && github.sha || steps.head.outputs.sha }}
+          persist-credentials: false
+
+      - name: 取出失敗 → 清掉重來
+        if: steps.go.outputs.yes == 'true' && steps.co.outcome == 'failure'
+        run: |
+          echo "::warning::取出 repo 失敗, 清掉後完整下載一次 (每次都出現的話, 把 deploy.yml 裡的 deploy-git-v1 改成 v2)"
+          rm -rf .git
+
+      - uses: actions/checkout@v4
+        id: co2
+        if: steps.go.outputs.yes == 'true' && steps.co.outcome == 'failure'
+        with:
+          ref: ${{ github.event.inputs.dry_run == 'yes' && github.sha || steps.head.outputs.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         id: py
@@ -185,6 +240,28 @@ jobs:
       - name: 記錄已部署
         if: steps.deployment.outcome == 'success' || steps.deployment2.outcome == 'success' || steps.deployment3.outcome == 'success'
         run: mkdir -p .deployed && date > .deployed/ok
+
+      # ---- 收尾: 把 git 物件存起來給之後用 ----
+      # 本週 (或本月) 第一次才存; 排在部署之後, 不拖慢網站更新。前面的步驟失敗也照存 (取出成功就好)。
+      - name: 存 git 快取之前的檢查
+        id: gsafe
+        if: always() && steps.go.outputs.yes == 'true' && steps.gitc.outputs.cache-hit != 'true' && (steps.co.outcome == 'success' || steps.co2.outcome == 'success')
+        run: |
+          if git config --local --get-regexp 'extraheader|^credential\.|^includeif\.' >/dev/null 2>&1; then
+            echo "::warning::.git/config 裡還留著連線設定, 這次不存 git 快取"
+            exit 0
+          fi
+          git rev-parse -q --verify 'HEAD^{commit}' >/dev/null || exit 0
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+          echo ".git $(du -sh .git | cut -f1)"
+
+      - name: 存下 git 物件 (快取)
+        if: always() && steps.gsafe.outputs.ok == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .git
+          key: ${{ steps.gk.outputs.key }}
 
 # 部署方式:GitHub 官方 Actions 部署 (Settings → Pages → Source 設為 "GitHub Actions")。
 # 固定網址: https://<帳號>.github.io/<倉庫名>/
