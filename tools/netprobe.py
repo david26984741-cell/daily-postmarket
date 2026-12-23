@@ -172,7 +172,11 @@ def tpex_variants(dates):
     """櫃買行情的兩種查法比一比: 回應多大、等多久、每一檔的值是不是一樣。只讀。
     起因 (2026/12/23 實測): 現行的「上櫃股票行情」(dailyQuotes) 連權證都回 —— 1 萬多列、約 2 MB,
     而櫃買每條連線的下載速度常常只有每秒幾十 KB; 「每日收盤行情 (不含定價)」(otc, type=EW) 只有 1 千列上下。
-    兩張表的口徑不一定相同 (後者不含盤後定價), 所以要逐檔比過才知道能不能換。"""
+    兩張表的口徑不一定相同 (後者不含盤後定價), 所以要逐檔比過才知道能不能換。
+
+    結論 (2026/12/23 真機, 5 個日期 2018~2026, 每天 762~982 檔): 開高低收每一檔都相同, 但成交股數幾乎每一檔都不同 ——
+    otc 那張只算整張 (不含零股與盤後定價), 例 00679B 7,509,239 vs 7,393,000。現有資料的成交量是 dailyQuotes 的口徑,
+    所以**不能換** (換了成交量會與歷史資料對不起來)。只需要價格的場合才可以用 otc。這個比較留著, 來源改版時可以重比。"""
     sm = scrape.load_json(os.path.join(scrape.DATA, "stock_map.json"), {})
     need = {str(e.get("sid")) for e in sm.values() if isinstance(e, dict) and e.get("sid")}
     host = urlsplit(scrape.TPEX_DQ).hostname
@@ -249,8 +253,8 @@ def main():
     ap.add_argument("--burst", type=int, default=3, help="同時發幾份 (預設 3; 0 = 不測)")
     ap.add_argument("--max-addrs", type=int, default=3, help="每個網站最多測幾個位址 (預設 3; 0 = 全部)")
     ap.add_argument("--date", help="查詢用的日期 YYYY/MM/DD (預設 = 資料庫最新日)")
-    ap.add_argument("--no-variants", action="store_true", help="不做「櫃買行情幾種查法比較」")
-    ap.add_argument("--variants-only", action="store_true", help="只做「櫃買行情幾種查法比較」")
+    ap.add_argument("--variants", action="store_true", help="另外做「櫃買行情兩種查法比較」(平常不必, 結論見 CLAUDE.md)")
+    ap.add_argument("--variants-only", action="store_true", help="只做「櫃買行情兩種查法比較」")
     ap.add_argument("--old-date", default="2026/03/17,2024/08/05,2021/05/12,2018/12/24",
                     help="查法比較時另外比的舊日期, 逗號分隔")
     a = ap.parse_args()
@@ -268,7 +272,7 @@ def main():
     for key in ([] if a.variants_only else tg if a.host == "all" else [a.host]):
         title, url, headers = tg[key]
         rows.append((title, probe(key, title, url, headers, max(1, a.rounds), max(0, a.burst), max(0, a.max_addrs))))
-    if a.variants_only or (not a.no_variants and a.host in ("tpex", "all")):
+    if a.variants_only or a.variants:
         tpex_variants([date] + [x for x in (a.old_date or "").split(",") if x and x != date])
     summ = os.environ.get("GITHUB_STEP_SUMMARY")
     if summ and rows:

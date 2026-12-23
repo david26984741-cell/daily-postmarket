@@ -7,6 +7,7 @@ name: 資料稽核
 #   4. 盤點破洞: 部位 / 現股日K / 股期日K 各缺了哪些日子 (不連線; 要補請跑「資料修補」)
 #   5. (選填 sample) 抽查: 隨機挑幾天, 把現有的每一筆跟來源重抓的結果逐筆比對
 #   另: probe_net=yes → 只做連線診斷 (每日抓取變慢時看是哪個來源、卡在連線的哪一段)
+#       probe_net=variants → 連線診斷 + 櫃買行情兩種查法逐檔比對 (結論見 scrape.fetch_tpex_quotes 的說明)
 #       try_fix=N    → 試補: 真的向來源補抓最近 N 個缺的日子, 但只留在這台 runner 上, 不存回 repo
 #                      (正式補之前先看「來源還有沒有這些日子、補不補得回來」; 正式補請跑「資料修補」)
 
@@ -21,7 +22,7 @@ on:
         required: false
         default: "no"
       probe_net:
-        description: "只做連線診斷: 各來源連不連得上、卡在哪一段 (填 yes)"
+        description: "只做連線診斷: 各來源連不連得上、卡在哪一段 (填 yes; 填 variants = 另外比對櫃買兩種查法)"
         required: false
         default: "no"
       sample:
@@ -55,7 +56,8 @@ jobs:
       TZ: Asia/Taipei
       IN_DATE: ${{ github.event.inputs.date }}
       IN_PROBE: ${{ github.event.inputs.probe_zip }}
-      IN_PROBE_NET: ${{ github.event.inputs.probe_net }}
+      IN_PROBE_NET: ${{ (github.event.inputs.probe_net == 'yes' || github.event.inputs.probe_net == 'variants') && 'yes' || 'no' }}
+      IN_PROBE_ARGS: ${{ github.event.inputs.probe_net == 'variants' && '--variants' || '' }}
       IN_SAMPLE: ${{ github.event.inputs.sample }}
       IN_KIND: ${{ github.event.inputs.kind }}
       IN_START: ${{ github.event.inputs.start }}
@@ -71,7 +73,7 @@ jobs:
           python-version: "3.11"
       - name: 連線診斷
         if: env.IN_PROBE_NET == 'yes'
-        run: python tools/netprobe.py
+        run: python tools/netprobe.py $IN_PROBE_ARGS
 
       - name: 執行稽核
         if: env.IN_PROBE_NET != 'yes'
