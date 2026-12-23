@@ -6,6 +6,7 @@ name: 資料稽核
 #   3. 每檔個股期貨的歷史涵蓋 (首筆 / 末筆 / 筆數), 並列出不完整者
 #   4. 盤點破洞: 部位 / 現股日K / 股期日K 各缺了哪些日子 (不連線; 要補請跑「資料修補」)
 #   5. (選填 sample) 抽查: 隨機挑幾天, 把現有的每一筆跟來源重抓的結果逐筆比對
+#   另: probe_net=yes → 只做連線診斷 (每日抓取變慢時看是哪個來源、卡在連線的哪一段)
 
 on:
   workflow_dispatch:
@@ -15,6 +16,10 @@ on:
         required: false
       probe_zip:
         description: "只探測每日行情 zip 欄位格式 (診斷股期日K用, 填 yes)"
+        required: false
+        default: "no"
+      probe_net:
+        description: "只做連線診斷: 各來源連不連得上、卡在哪一段 (填 yes)"
         required: false
         default: "no"
       sample:
@@ -44,6 +49,7 @@ jobs:
       TZ: Asia/Taipei
       IN_DATE: ${{ github.event.inputs.date }}
       IN_PROBE: ${{ github.event.inputs.probe_zip }}
+      IN_PROBE_NET: ${{ github.event.inputs.probe_net }}
       IN_SAMPLE: ${{ github.event.inputs.sample }}
       IN_KIND: ${{ github.event.inputs.kind }}
       IN_START: ${{ github.event.inputs.start }}
@@ -56,7 +62,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: 連線診斷
+        if: env.IN_PROBE_NET == 'yes'
+        run: python tools/netprobe.py
+
       - name: 執行稽核
+        if: env.IN_PROBE_NET != 'yes'
         run: |
           ARGS=""
           if [ -n "$IN_DATE" ]; then ARGS="--date $IN_DATE"; fi
@@ -64,11 +75,11 @@ jobs:
           python tools/audit.py $ARGS
 
       - name: 盤點破洞 (不連線)
-        if: env.IN_PROBE != 'yes'
+        if: env.IN_PROBE != 'yes' && env.IN_PROBE_NET != 'yes'
         run: python tools/repair.py
 
       - name: 抽查 (現有資料 vs 來源)
-        if: env.IN_PROBE != 'yes' && env.IN_SAMPLE != '' && env.IN_SAMPLE != '0'
+        if: env.IN_PROBE != 'yes' && env.IN_PROBE_NET != 'yes' && env.IN_SAMPLE != '' && env.IN_SAMPLE != '0'
         run: |
           ARGS="--verify ${IN_KIND:-all} --sample $IN_SAMPLE"
           if [ -n "$IN_START" ]; then ARGS="$ARGS --start $IN_START"; fi
