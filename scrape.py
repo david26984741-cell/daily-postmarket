@@ -592,7 +592,7 @@ def parse_tpex_quotes(obj, date_yyyymmdd):
         log(f"  TPEx 行情: 回傳日期 {rd} 不是 {date_yyyymmdd}, 不採用")
         return {}, {}, "none"
     for tb in (obj.get("tables") or [])[:1]:
-        f = tb.get("fields") or []
+        f = [str(x).strip() for x in (tb.get("fields") or [])]     # 有些表的欄名前後帶空白 (例: "收盤 ")
         if "代號" in f and "名稱" in f:
             si, ni = f.index("代號"), f.index("名稱")
             for row in tb.get("data", []):

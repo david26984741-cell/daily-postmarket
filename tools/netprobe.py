@@ -169,18 +169,16 @@ def probe(key, title, url, headers, rounds, burst, max_addrs=3):
 
 
 def tpex_variants(dates):
-    """櫃買行情的幾種查法比一比: 回應多大、等多久、我們要的那幾檔的值是不是一樣。只讀。
-    起因 (2026/12/23): 現行查法連權證都回 (約 1 萬列, 傳輸 355 KB), 而櫃買每條連線的下載速度只有每秒幾十 KB。"""
-    sm = scrape.load_json("stock_map.json", {})
+    """櫃買行情的兩種查法比一比: 回應多大、等多久、每一檔的值是不是一樣。只讀。
+    起因 (2026/12/23 實測): 現行的「上櫃股票行情」(dailyQuotes) 連權證都回 —— 1 萬多列、約 2 MB,
+    而櫃買每條連線的下載速度常常只有每秒幾十 KB; 「每日收盤行情 (不含定價)」(otc, type=EW) 只有 1 千列上下。
+    兩張表的口徑不一定相同 (後者不含盤後定價), 所以要逐檔比過才知道能不能換。"""
+    sm = scrape.load_json(os.path.join(scrape.DATA, "stock_map.json"), {})
     need = {str(e.get("sid")) for e in sm.values() if isinstance(e, dict) and e.get("sid")}
     host = urlsplit(scrape.TPEX_DQ).hostname
-    base = "https://" + host
     cands = [
-        ("dailyQuotes (現行)",     scrape.TPEX_DQ, {}),
-        ("dailyQuotes type=EW",    scrape.TPEX_DQ, {"type": "EW"}),
-        ("dailyQuotes type=EW id", scrape.TPEX_DQ, {"type": "EW", "id": ""}),
-        ("otc type=EW",            base + "/www/zh-tw/afterTrading/otc", {"type": "EW"}),
-        ("otc (不帶 type)",        base + "/www/zh-tw/afterTrading/otc", {}),
+        ("dailyQuotes (現行)", scrape.TPEX_DQ, {}),
+        ("otc type=EW",        "https://" + host + "/www/zh-tw/afterTrading/otc", {"type": "EW"}),
     ]
     try:
         fam, sa = next((f, a) for f, _, _, _, a in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
@@ -188,52 +186,59 @@ def tpex_variants(dates):
     except Exception as e:      # noqa: BLE001
         print(f"  DNS 解析失敗: {e}")
         return
-    print(f"\n== 櫃買行情: 幾種查法比較 (我們用得到的證券代號共 {len(need)} 個, 含上市) ==")
-    for d in dates:
+    print(f"\n== 櫃買行情: 兩種查法比較 (位址 {sa[0]}; 我們用得到的證券代號共 {len(need)} 個, 含上市) ==")
+    for di, d in enumerate(dates):
         ymd = d.replace("/", "")
         roc = f"{int(ymd[:4]) - 1911}/{ymd[4:6]}/{ymd[6:]}"
         print(f"\n  --- {d} ---")
-        print(f"  {'查法':<26}{'傳輸':>8}{'等回應':>7}{'下載':>7}{'解開後':>9}{'列數':>7}{'用得到':>6}  與現行查法比")
         ref = None
         for name, url, extra in cands:
             q = dict({"date": roc}, **extra, response="json")
             u = urlsplit(url)
-            # 計時: 同時發 2 份, 取先完成的 (單一連線常卡住, 見 probe)
-            res = [None, None]
+            tm = ""
+            if di == 0:             # 分段計時只做第一個日期 (少打一點): 同時發 2 份, 看先完成的那一份
+                res = [None, None]
 
-            def one(i, path=u.path + "?" + urlencode(q)):
-                res[i] = once(host, fam, sa, path, scrape.TPEX_HDR)
+                def one(i, path=u.path + "?" + urlencode(q)):
+                    res[i] = once(host, fam, sa, path, scrape.TPEX_HDR)
 
-            ths = [threading.Thread(target=one, args=(i,), daemon=True) for i in range(2)]
-            for th in ths:
-                th.start()
-            for th in ths:
-                th.join()
-            good = sorted((r for r in res if r and not r["err"]), key=lambda r: sum(v for v in r["t"] if v))
-            tm = (f"{good[0]['size'] // 1024:>6} KB{good[0]['t'][2]:>8.2f}{good[0]['t'][3]:>8.2f}" if good
-                  else f"{'(2 份都卡住)':>24}")
-            # 內容: 走正式的連線層
-            try:
-                txt = net.request(url, params=q, headers=dict({"User-Agent": scrape.BROWSER_UA}, **scrape.TPEX_HDR),
-                                  timeout=45, deadline=75, hedge=(4, 6, 2), cache=False, label="櫃買 查法比較")
+                ths = [threading.Thread(target=one, args=(i,), daemon=True) for i in range(2)]
+                for th in ths:
+                    th.start()
+                for th in ths:
+                    th.join()
+                good = sorted((r for r in res if r and not r["err"]), key=lambda r: sum(v for v in r["t"] if v))
+                tm = (f"傳輸 {good[0]['size'] // 1024} KB, 等回應 {good[0]['t'][2]:.2f}s, 下載 {good[0]['t'][3]:.2f}s; "
+                      if good else "分段計時: 2 份都卡住; ")
+            t0 = time.monotonic()
+            try:                    # 內容: 走正式的連線層
+                txt = net.request(url, params=q, headers=scrape.TPEX_HDR, timeout=45, deadline=75,
+                                  hedge=(4, 6, 2), cache=False, label="櫃買 查法比較")
                 obj = json.loads(txt)
             except Exception as e:      # noqa: BLE001
-                print(f"  {name:<26}{tm}  內容取不到: {type(e).__name__}: {str(e)[:60]}")
+                print(f"  {name:<20} {tm}內容取不到: {type(e).__name__}: {str(e)[:60]}")
                 continue
+            el = time.monotonic() - t0
             tbs = obj.get("tables") if isinstance(obj, dict) else None
             rows = len((tbs or [{}])[0].get("data") or []) if tbs else 0
-            out, names, st = scrape.parse_tpex_quotes(obj, ymd) if isinstance(obj, dict) else ({}, {}, "?")
-            mine = {k: v for k, v in out.items() if k in need}
-            if ref is None:
-                ref = mine
-                cmp_ = f"(基準) 狀態 {st}"
-            else:
-                diff = [k for k in sorted(set(ref) | set(mine)) if ref.get(k) != mine.get(k)]
-                cmp_ = ("完全相同" if not diff else f"不同 {len(diff)} 檔: " + " ".join(
-                    f"{k}:{ref.get(k)}→{mine.get(k)}" for k in diff[:3])) + f" · 狀態 {st}"
-            print(f"  {name:<26}{tm}{len(txt) // 1024:>8} KB{rows:>7}{len(mine):>6}  {cmp_}")
+            out, _, st = scrape.parse_tpex_quotes(obj, ymd) if isinstance(obj, dict) else ({}, {}, "?")
+            print(f"  {name:<20} {tm}解開後 {len(txt) // 1024} KB, {rows} 列, 有行情 {len(out)} 檔, "
+                  f"其中我們用得到 {len(set(out) & need)} 檔 (狀態 {st}, 正式連線層 {el:.1f}s)")
             if tbs and not out:
                 print(f"      欄位: {(tbs[0].get('fields') or [])[:12]}")
+            if ref is None:
+                ref = out
+                continue
+            both = sorted(set(ref) & set(out))
+            px = [k for k in both if ref[k][:4] != out[k][:4]]
+            vol = [k for k in both if ref[k][4] != out[k][4]]
+            mine = sorted((set(ref) | set(out)) & need)
+            bad = [k for k in mine if ref.get(k) != out.get(k)]
+            print(f"      兩邊都有 {len(both)} 檔: 開高低收不同 {len(px)} 檔, 成交股數不同 {len(vol)} 檔; "
+                  f"只有現行查法有 {len(set(ref) - set(out))} 檔, 只有這個查法有 {len(set(out) - set(ref))} 檔")
+            print(f"      我們用得到的 {len(mine)} 檔: " + ("每一檔五個值都相同" if not bad else f"不同 {len(bad)} 檔"))
+            for k in (bad + [k for k in px + vol if k not in bad])[:8]:
+                print(f"        {k}: 現行 {ref.get(k)}  這個查法 {out.get(k)}")
             time.sleep(0.5)
 
 
@@ -246,7 +251,8 @@ def main():
     ap.add_argument("--date", help="查詢用的日期 YYYY/MM/DD (預設 = 資料庫最新日)")
     ap.add_argument("--no-variants", action="store_true", help="不做「櫃買行情幾種查法比較」")
     ap.add_argument("--variants-only", action="store_true", help="只做「櫃買行情幾種查法比較」")
-    ap.add_argument("--old-date", default="2018/12/24", help="查法比較時另外比一個舊日期 (預設 2018/12/24)")
+    ap.add_argument("--old-date", default="2026/03/17,2024/08/05,2021/05/12,2018/12/24",
+                    help="查法比較時另外比的舊日期, 逗號分隔")
     a = ap.parse_args()
     date = a.date
     if not date:
@@ -263,7 +269,7 @@ def main():
         title, url, headers = tg[key]
         rows.append((title, probe(key, title, url, headers, max(1, a.rounds), max(0, a.burst), max(0, a.max_addrs))))
     if a.variants_only or (not a.no_variants and a.host in ("tpex", "all")):
-        tpex_variants([date] + ([a.old_date] if a.old_date and a.old_date != date else []))
+        tpex_variants([date] + [x for x in (a.old_date or "").split(",") if x and x != date])
     summ = os.environ.get("GITHUB_STEP_SUMMARY")
     if summ and rows:
         with open(summ, "a", encoding="utf-8") as f:
