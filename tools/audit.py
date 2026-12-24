@@ -477,7 +477,7 @@ def rule_report(official, rank):
         out.append(f"      官方 {theirs:,} / 規則 {mine:,} — {len(items)} 檔:")
         out += _wrap(items)
     if n:
-        out.append("        ※ 規則認不得的契約規格 → 改 contracts.py 的規則 (檔頭有說明), 之後的每日抓取會重建 rank.json")
+        out.append("        ※ 規則認不得的契約規格 → 改 contracts.py 與 stocks.html 的 lotSize() (contracts.py 檔頭有說明), 之後的每日抓取會重建 rank.json")
     for label, items in (("只看名稱 (…ETF期貨)", by_name), ("只看證券代號 (00 開頭)", by_sid)):
         out.append(f"      {label} 會判錯的: " + (f"{len(items)} 檔" if items else "無"))
         out += _wrap(items)

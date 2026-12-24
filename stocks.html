@@ -42,7 +42,7 @@
     <label class="ck" title="該股期對應現股的日K(開高低收),紅漲綠跌"><input type="checkbox" id="gK" checked><span>K棒(股價)</span></label>
     <label class="ck" title="未平倉淨部位 = 買方 − 賣方(口),紅=淨多、綠=淨空"><input type="checkbox" id="gArea" checked><span>區域圖(淨部位)</span></label>
     <label class="ck" title="淨部位與前一交易日的差,紅柱=增加、綠柱=減少"><input type="checkbox" id="gBar" checked><span>柱狀圖(每日增減)</span></label>
-    <label class="ck" title="以近月收盤價換算:持有規模=淨部位×價格×每口股數(小型100股、一般2,000股),顯示於各面板標題"><input type="checkbox" id="gAmt" checked><span>持有規模</span></label>
+    <label class="ck" title="以近月收盤價換算:持有規模=淨部位×價格×每口股數(個股 2,000 股、小型 100 股;ETF 期貨 10,000 受益權單位、小型 1,000),顯示於各面板標題"><input type="checkbox" id="gAmt" checked><span>持有規模</span></label>
     <span class="tlabel" style="margin-left:10px">每列</span>
     <select id="cols">
       <option value="1">1 檔</option>
@@ -95,6 +95,20 @@
   $("#dchip").innerHTML = idx.latest_date? `資料日期 <b>${idx.latest_date}</b> · 共 ${(idx.stocks||[]).length} 檔${UPDATE_NOTE}`:"";
   const stocks=idx.stocks||[];
   const byCode={}; stocks.forEach(s=>byCode[s.code]=s);
+
+  // ---- 每口單位: 1 口 = 幾股 (ETF 期貨 = 幾個受益權單位) ----
+  // 期交所官方有四種: 個股期貨 2,000 股 / 小型個股期貨 100 股 / ETF 期貨 10,000 受益權單位 / 小型 ETF 期貨 1,000。
+  // 與 contracts.py 的 lot_size() 是同一條規則 (說明都在那個檔; 要改兩邊一起改 —— test_contracts.py 會拿兩邊逐檔比對):
+  //   小型 = 名稱開頭「小型」;  ETF 期貨 = 名稱去掉「期貨」後以 ETF 結尾, 或證券代號以 00 開頭 (任一成立)
+  /*lotSize:begin*/
+  function lotSize(name, sid){
+    name=String(name==null?"":name).trim(); sid=String(sid==null?"":sid).trim();
+    const mini=name.startsWith("小型");
+    const base=(name.endsWith("期貨")?name.slice(0,-2):name).replace(/[*＊ ]+$/,"").toUpperCase();
+    const etf=base.endsWith("ETF")||sid.startsWith("00");
+    return etf?(mini?1000:10000):(mini?100:2000);
+  }
+  /*lotSize:end*/
 
   const dl=$("#stocklist");
   stocks.forEach(s=>{ const o=el("option"); o.value=`${s.code}  ${s.name}  ${s.sid||""}`; dl.appendChild(o); });
@@ -539,8 +553,10 @@
         }catch(e){ cw.appendChild(el("div","warn","K棒載入失敗:"+e.message)); }
       }
 
-      // ---- 金額換算 (淨部位×現股收盤×每口股數; 小型100股、一般2,000股) ----
-      const shares=(s.name||"").startsWith("小型")?100:2000;
+      // ---- 金額換算 (淨部位×近月收盤×每口股數; 每口股數見上面的 lotSize) ----
+      // 名稱 / 證券代號以 index.json 的清單為準; 清單裡沒有這檔時 (s 只有代號) 用該檔資料自己帶的
+      const known=byCode[code]||{};
+      const shares=lotSize(known.name||(doc&&doc.name), known.sid||(doc&&doc.sid));
       let priceLast=null; if(KC){ for(let i=KC.length-1;i>=0;i--){ if(KC[i]!=null){ priceLast=KC[i]; break; } } }
       const showAmt=$("#gAmt").checked && priceLast!=null;
       const fAmt=v=>{ const a=Math.abs(v); const sign=v<0?"-":"+";

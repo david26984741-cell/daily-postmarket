@@ -14,9 +14,13 @@
   官方清單全部 327 檔的逐檔比對不在這裡 (整張清單沒有進版控) —— 那是「資料稽核」第 1 段每次在真機上做的事
   (tools/audit.rule_report; 它要印的內容的測試在 test_stock_list.py)。
 
+另外兩件事也在這裡看:
+  · 用到每口單位的地方都接到這條規則了沒 (scrape._rank_row 寫進 rank.json 的 shares、策略追蹤、回測、分析)。
+  · stocks.html 裡同一條規則的 JavaScript 版 (lotSize) 跟 Python 版逐檔比對 —— 要有 node; 沒有就略過並講明。
+
 執行:  pytest -v test_contracts.py      或      python test_contracts.py
 """
-import os, sys, json
+import os, re, sys, json, shutil, subprocess
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
@@ -181,6 +185,74 @@ def test_repo_data_is_consistent_with_rule():
     for code, name, sid, unit in ETF_FUTS:
         if code in known:
             assert contracts.lot_size(*known[code]) == unit, (code, known[code])
+
+
+# ----------------------------------------------------------------------------- 用到規則的地方
+def test_rank_row_writes_official_lot_size():
+    """scrape._rank_row 寫進 rank.json 的 shares (rank / screener / strategy 頁與報告算金額用的那一欄)。"""
+    import scrape
+    day, prev = "2026/12/23", "2026/12/22"
+    rec = [{"month": "999999", "type": "0", "top5_buy": 10, "top5_sell": 4, "top10_buy": 20, "top10_sell": 9, "market_oi": 100},
+           {"month": "999999", "type": "1", "top5_buy": 3, "top5_sell": 1, "top10_buy": 6, "top10_sell": 2, "market_oi": 100}]
+    smap = {"OC": {"short": "FH滬深ETF", "sid": "", "full": ""}, "ZZ": {"short": "小型測試ETF", "sid": "00999", "full": ""}}
+    for code, name, sid, want, mini in (
+            ("CD", "台積電期貨", "2330", 2000, False), ("QF", "小型台積電期貨", "2330", 100, True),
+            ("NY", "元大台灣50ETF期貨", "0050", 10000, False), ("SR", "小型元大台灣50ETF期貨", "0050", 1000, True),
+            ("OC", "FH滬深ETF期貨", "", 10000, False),          # 沒有證券代號: 靠名稱
+            ("NY", "元大台灣50期貨", "0050", 10000, False),     # 名稱沒有 ETF 尾綴: 靠證券代號 (證券代號要有傳給規則)
+            ("SR", "小型元大台灣50期貨", "0050", 1000, True),
+            ("ZZ", "", "", 1000, True)):                        # 資料裡沒有名稱與代號: 退回 stock_map 的 short / sid
+        doc = {"code": code, "name": name, "sid": sid, "records": {prev: rec, day: rec}}
+        row = scrape._rank_row(doc, day, smap, spot={}, fk={})
+        assert row["shares"] == want and row["mini"] is mini, (code, row["shares"], row["mini"])
+        assert row["moi"] == 100 and row["main"] == 11 and row["inst"] == 4        # 其餘欄位照舊
+
+
+def test_every_user_goes_through_the_rule():
+    """算金額 / 規模的每一處都要呼叫 contracts.lot_size (stocks.html 是同一條規則的 JS 版), 不能再各寫各的 2000 / 100。"""
+    def src(*parts):
+        with open(os.path.join(BASE, *parts), encoding="utf-8") as f:
+            return f.read()
+    for parts in (("scrape.py",), ("tools", "strategy610.py"), ("tools", "backtest", "base.py"), ("tools", "analyze.py")):
+        text = src(*parts)
+        assert "import contracts" in text and "contracts.lot_size(" in text, parts
+        for old in ("100 if mini else 2000", '.startswith("小型") else 2000', "0.05 if mini else 1.0", "(100 if um else 2000)"):
+            assert old not in text, (parts, old)
+    html = src("stocks.html")
+    assert "shares=lotSize(" in html and '.startsWith("小型")?100:2000' not in html
+
+
+def _js_rule():
+    """stocks.html 裡 /*lotSize:begin*/ … /*lotSize:end*/ 之間的原始碼。"""
+    with open(os.path.join(BASE, "stocks.html"), encoding="utf-8") as f:
+        m = re.search(r"/\*lotSize:begin\*/(.*?)/\*lotSize:end\*/", f.read(), re.S)
+    assert m, "stocks.html 裡找不到 /*lotSize:begin*/ … /*lotSize:end*/"
+    return m.group(1)
+
+
+def test_js_rule_matches_python():
+    """個股頁 (stocks.html) 自己算每口單位, 用的是同一條規則的 JavaScript 版 —— 拿真的 JS 跑一遍, 跟 Python 版逐檔比對。"""
+    js = _js_rule()
+    assert "function lotSize(name, sid)" in js
+    cases = [[name, sid] for _, name, sid, _ in ETF_FUTS] + [[name, sid] for name, sid, _ in STOCK_FUTS]
+    cases += [[name, ""] for _, name, _, _ in ETF_FUTS]                       # 沒有證券代號
+    cases += [[name.replace("ETF期貨", "期貨"), sid] for _, name, sid, _ in ETF_FUTS]     # 名稱沒有 ETF 尾綴
+    cases += [list(v) for v in _known_contracts().values()]                   # repo 裡現有的每一個契約 (含已下市)
+    cases += [["", ""], [None, None], ["元大台灣50ETF", "0050"], [" 元大台灣50ETF期貨 ", " 0050 "], ["元大台灣50ETF*", ""],
+              ["元大台灣50etf期貨", ""], ["小型元大台灣50ETF", ""], ["大小型期貨", "1234"], ["ETF概念股期貨", "8888"],
+              ["台積電期貨", 2330], ["測試期貨", 50], ["測試期貨", "020000"], ["期貨", ""], ["小型", ""], ["ETF", ""]]
+    node = shutil.which("node")
+    if not node:
+        print("        (略過: 這台機器沒有 node, 沒辦法執行 stocks.html 的 lotSize —— 在有 node 的地方再跑一次)")
+        return
+    prog = js + ";const cs=JSON.parse(require('fs').readFileSync(0,'utf8'));" \
+                "process.stdout.write(JSON.stringify(cs.map(c=>lotSize(c[0],c[1]))));"
+    out = subprocess.run([node, "-e", prog], input=json.dumps(cases), capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert len(got) == len(cases)
+    for (name, sid), js_lot in zip(cases, got):
+        assert js_lot == contracts.lot_size(name, sid), f"{name!r} / {sid!r}: JS {js_lot}, Python {contracts.lot_size(name, sid)}"
 
 
 # ----------------------------------------------------------------------------- main
