@@ -1,6 +1,8 @@
 name: 回補日K股價
 
-# 手動觸發: 回補個股現貨日K (只動 data/kline/, 與大額交易人回補互不干擾, 可並行)。
+# 手動觸發: 回補個股現貨日K (只動 data/days/kline/, 與大額交易人回補互不干擾, 可並行)。
+# 跑完由 deploy.yml 自動部署 (本檔不再自己部署), 除權息因子也會跟著重算 (exright_daily.yml)。
+# 註: 這支不重建 rank.json — 排行/篩選器要等下一次每日抓取才會反映補進來的價格。
 
 on:
   workflow_dispatch:
@@ -18,8 +20,6 @@ on:
 
 permissions:
   contents: write
-  pages: write
-  id-token: write
 
 concurrency:
   group: daily-postmarket-kline
@@ -29,11 +29,11 @@ jobs:
   backfill-kline:
     runs-on: ubuntu-latest
     timeout-minutes: 355
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     env:
       TZ: Asia/Taipei
+      IN_START: ${{ github.event.inputs.start }}
+      IN_END: ${{ github.event.inputs.end }}
+      IN_SLEEP: ${{ github.event.inputs.sleep }}
     steps:
       # ref: main — 取職務開跑當下的最新版, 避免佇列等待期間基底過期導致 rebase 衝突
       - uses: actions/checkout@v4
@@ -44,54 +44,11 @@ jobs:
         with:
           python-version: "3.11"
 
+      # 結束碼 2 = 有日期沒補齊 (來源沒回應等), 已補到的照樣 commit (下一步 if: always())
       - name: 回補日K
-        run: |
-          python tools/backfill_kline.py --start ${{ github.event.inputs.start }} --end ${{ github.event.inputs.end }} --sleep ${{ github.event.inputs.sleep }}
+        run: python tools/backfill_kline.py --start "$IN_START" --end "$IN_END" --sleep "${IN_SLEEP:-1.0}"
 
+      # 逾時被取消時 python 可能還在寫檔 → 腳本會先終結它再收
       - name: Commit 資料更新
         if: always()
-        run: |
-          pkill -9 -f backfill_kline.py 2>/dev/null || true
-          sleep 3
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          MSG="回補日K ${{ github.event.inputs.start }} ~ ${{ github.event.inputs.end }}"
-          git add -A data/
-          if git diff --cached --quiet; then
-            echo "無資料變更"; exit 0
-          fi
-          git commit -m "$MSG"
-          for i in 1 2 3 4; do
-            git add -A data/
-            git diff --cached --quiet || git commit -m "$MSG (補收$i)"
-            git checkout -- . 2>/dev/null || true
-            git fetch origin main
-            if git rebase origin/main; then
-              git push origin main && exit 0
-            else
-              git rebase --abort || true
-            fi
-            echo "push 失敗, 15 秒後重試 ($i/4)"; sleep 15
-          done
-          exit 1
-
-      - name: 準備網站檔案
-        if: always()
-        run: |
-          rm -rf _site && mkdir -p _site
-          cp -r index.html stocks.html detail.html stock.html rank.html concept.html screener.html strategy.html help.html analysis.html assets data .nojekyll _site/ 2>/dev/null || true
-
-      - name: Setup Pages
-        if: always()
-        uses: actions/configure-pages@v5
-
-      - name: Upload artifact
-        if: always()
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: _site
-
-      - name: Deploy to GitHub Pages
-        id: deployment
-        if: always()
-        uses: actions/deploy-pages@v4
+        run: bash tools/commit_data.sh "回補日K $IN_START ~ $IN_END" backfill_kline.py

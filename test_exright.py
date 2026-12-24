@@ -9,11 +9,23 @@
 
 import os, json, collections
 
+import datastore
+
 BASE = os.path.dirname(os.path.abspath(__file__))
-DATA = os.path.join(BASE, "data")
+DATA = datastore.DATA
 EXRIGHT = os.path.join(DATA, "exright")
-KLINE = os.path.join(DATA, "kline")
 ADJ = os.path.join(DATA, "adjfactor")
+
+_KLINE = None
+
+
+def kline_doc(sid):
+    """現股日K (舊格式長相 {"sid","records"})。資料經 datastore 讀取, 全部載入一次後共用。"""
+    global _KLINE
+    if _KLINE is None:
+        _KLINE = datastore.load_kind("kline")
+    recs = _KLINE.get(sid)
+    return {"sid": sid, "records": recs} if recs else None
 
 
 def load(p, d=None):
@@ -104,7 +116,7 @@ EXDIV_2412 = ["2023/06/29", "2024/07/05", "2025/07/03"]
 
 
 def adj_returns(sid, dates_wanted):
-    k = load(os.path.join(KLINE, f"{sid}.json"))
+    k = kline_doc(sid)
     f = load(os.path.join(ADJ, f"{sid}.json"))
     assert k and f, f"缺少 {sid} 的 kline 或 adjfactor"
     recs, fac = k["records"], f["records"]
@@ -123,7 +135,7 @@ def test_2412_exdiv_returns_near_zero():
     """規格書寫 ±1%。實測 2025/07/03 為 +1.16% —— 這不是計算錯誤而是真實的填息:
     當日 TWSE 參考價 129.50, 而該股開 130.00 / 最低 129.50 / 收 131.00,
     亦即開在參考價後上漲 1.16%。故門檻採 ±1.5%, 並同時要求相對 raw 有大幅改善。"""
-    k = load(os.path.join(KLINE, "2412.json"))["records"]
+    k = kline_doc("2412")["records"]
     ds = sorted(k)
     r = adj_returns("2412", EXDIV_2412)
     for d, v in r.items():
@@ -146,7 +158,7 @@ def test_exdiv_bias_removed():
         sid = fn[:-5]
         if sid not in ev:
             continue
-        k = load(os.path.join(KLINE, fn))
+        k = kline_doc(fn[:-5])
         f = load(os.path.join(ADJ, fn))
         if not k or not f:
             continue
@@ -175,7 +187,7 @@ def residual_gaps(threshold=-0.05):
         return out
     for fn in sorted(os.listdir(ADJ)):
         sid = fn[:-5]
-        k = load(os.path.join(KLINE, fn))
+        k = kline_doc(fn[:-5])
         f = load(os.path.join(ADJ, fn))
         if not k or not f:
             continue
@@ -233,7 +245,7 @@ if __name__ == "__main__":
 
     print("\n§4.3 2412 除息日還原後日報酬")
     try:
-        _k = load(os.path.join(KLINE, "2412.json"))["records"]
+        _k = kline_doc("2412")["records"]
         _ds = sorted(_k)
         for d, v in adj_returns("2412", EXDIV_2412).items():
             _raw = _k[d][3] / _k[_ds[_ds.index(d) - 1]][3] - 1
@@ -254,7 +266,7 @@ if __name__ == "__main__":
             _sid = _fn[:-5]
             if _sid not in _ev:
                 continue
-            _k2 = load(os.path.join(KLINE, _fn))
+            _k2 = kline_doc(_fn[:-5])
             _f2 = load(os.path.join(ADJ, _fn))
             _rec, _fac = _k2["records"], _f2["records"]
             _ds2 = sorted(_rec)

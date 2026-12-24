@@ -18,12 +18,11 @@
   證交所「外資現貨買賣差額」只提供當日最新資料, 回補舊日期時該欄位可能為空(屬正常)。
   期交所的部分(外資/自營選擇權、大額交易人期貨/選擇權、個股期貨)都能正常回補。
 """
-import os, sys, time, argparse, datetime, importlib.util
+import os, sys, time, argparse, datetime
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_spec = importlib.util.spec_from_file_location("scrape", os.path.join(BASE, "scrape.py"))
-scrape = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(scrape)
+sys.path.insert(0, BASE)
+import scrape
 
 
 def daterange(a, b):

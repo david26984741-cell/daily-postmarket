@@ -31,12 +31,32 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: daily-postmarket-exright
+  cancel-in-progress: false
+
 jobs:
   backfill:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      IN_MARKET: ${{ inputs.market }}
+      IN_START: ${{ inputs.start }}
+      IN_END: ${{ inputs.end }}
+      IN_NO_RESUME: ${{ inputs.no_resume }}
     steps:
+      # ref: main — 取開跑當下的最新版。只取用得到的: 程式、除權息、還原因子、現股日K。
       - uses: actions/checkout@v4
+        with:
+          ref: main
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*.py
+            /tools/
+            /data/exright/
+            /data/adjfactor/
+            /data/days/kline/
+            /data/kline/
 
       - uses: actions/setup-python@v5
         with:
@@ -47,11 +67,10 @@ jobs:
           EXRIGHT_SLEEP: "3.2"
           EXRIGHT_RETRY: "5"
         run: |
-          python scrape_exright.py \
-            --market "${{ inputs.market }}" \
-            --start  "${{ inputs.start }}" \
-            ${{ inputs.end && format('--end "{0}"', inputs.end) || '' }} \
-            ${{ inputs.no_resume && '--no-resume' || '' }}
+          ARGS=""
+          if [ -n "$IN_END" ]; then ARGS="--end $IN_END"; fi
+          if [ "$IN_NO_RESUME" = "true" ]; then ARGS="$ARGS --no-resume"; fi
+          python scrape_exright.py --market "$IN_MARKET" --start "$IN_START" $ARGS
 
       - name: 計算還原因子
         run: python build_adjfactor.py
@@ -68,11 +87,9 @@ jobs:
           name: acceptance-report
           path: acceptance_report.txt
 
+      # 中斷也把已抓到的部分與進度檔收起來 (重跑會從斷點接著抓)
       - name: Commit
         if: always()
-        run: |
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/exright data/adjfactor
-          git diff --staged --quiet || git commit -m "除權息回補 ${{ inputs.start }} 起"
-          git push
+        env:
+          COMMIT_PATHS: data/exright data/adjfactor
+        run: bash tools/commit_data.sh "除權息回補 $IN_START 起" scrape_exright.py

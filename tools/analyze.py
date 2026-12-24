@@ -4,7 +4,7 @@
 籌碼變化 → 未來報酬 研究腳本
 
 流程:
-  1. 讀取 data/stocks/*.json (大額交易人淨部位) 與 data/kline/*.json (現股收盤價)
+  1. 讀取 個股期貨大額交易人淨部位 與 現股收盤價 (經 datastore; 2026/12 起為一天一檔)
   2. 以「現股 (sid)」為單位合併本尊與小型契約 (小型每口 100 股 = 0.05 個標準口)
   3. 建立特徵 (以 60 日滾動波動標準化) 與 T+1..T+20 前瞻報酬
   4. 三層檢驗: 每日橫斷面 IC → 五分位分組 → 逐年 walk-forward 梯度提升樹
@@ -13,12 +13,15 @@
 
 誠實原則: 規則預先固定、模型嚴格只用過去資料、報告如實呈現強弱。
 """
-import os, json, datetime
+import os, sys, json, datetime
 import numpy as np
 import pandas as pd
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA = os.path.join(BASE, "data")
+sys.path.insert(0, BASE)
+import datastore                                    # noqa: E402
+
+DATA = datastore.DATA
 HORIZONS = [1, 2, 3, 4, 5, 10, 15, 20]
 MIN_OI = 1000          # 流動性門檻: 本尊契約全市場未沖銷 >= 1000 口
 MIN_CS = 30            # 每日橫斷面最少檔數
@@ -38,11 +41,7 @@ def log(msg):
 def build_panel():
     smap = load_json(os.path.join(DATA, "stock_map.json"))
     rows, disp = [], {}
-    sdir = os.path.join(DATA, "stocks")
-    for fn in sorted(os.listdir(sdir)):
-        if not fn.endswith(".json"):
-            continue
-        doc = load_json(os.path.join(sdir, fn))
+    for doc in datastore.docs("stocks"):          # 一天一檔的新格式與舊格式都讀得懂
         code = doc.get("code")
         sid = doc.get("sid") or smap.get(code, {}).get("sid", "")
         name = str(doc.get("name", ""))
@@ -70,11 +69,7 @@ def build_panel():
     log(f"部位面板: {len(df)} 列, {df.sid.nunique()} 檔")
 
     kl = []
-    kdir = os.path.join(DATA, "kline")
-    for fn in sorted(os.listdir(kdir)):
-        if not fn.endswith(".json"):
-            continue
-        kd = load_json(os.path.join(kdir, fn))
+    for kd in datastore.docs("kline"):
         sid = kd.get("sid")
         for d, v in kd.get("records", {}).items():
             if v and v[3] is not None:

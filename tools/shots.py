@@ -24,11 +24,12 @@
   - 輸出目錄預設 .shots/ (已列入 .gitignore) — 本 repo 公開, 圖片一律不進版控。
   - 中文字型:runner 需先裝 fonts-noto-cjk, 否則全部變成豆腐方塊。
   - 只截 .rank-grid 這個元素, 不含頁首/說明/工具列。
-  - 四張共用同一個瀏覽器實例, 只換網址 — 比開四次快很多。
+  - 四張共用同一個瀏覽器實例, 各開一個分頁「同時載入」, 都就緒後再依序截圖
+    (2026/12 改; 以前是一張截完才載入下一張, 6 秒多 → 約 3 秒。輸出的圖與舊作法逐像素相同)。
 
 用法: python tools/shots.py [--out .shots]
 """
-import os, sys, time, argparse, threading, functools, http.server, socketserver
+import os, sys, time, argparse, threading, functools, http.server
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SEL = ".rank-grid"
@@ -41,14 +42,15 @@ RANK_SHOTS = [
 ]
 
 
-def serve(root, port_holder, stop):
-    """背景起一個只讀的 http server (綁 127.0.0.1, 隨機埠)。"""
+def serve(root):
+    """背景起一個只讀的 http server (綁 127.0.0.1, 隨機埠)。回傳 server 物件。
+    用多執行緒版: 四個分頁會同時來要檔案, 單執行緒版一次只能服務一個連線。"""
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=root)
     handler.log_message = lambda *a, **k: None
-    with socketserver.TCPServer(("127.0.0.1", 0), handler) as httpd:
-        port_holder.append(httpd.server_address[1])
-        while not stop.is_set():
-            httpd.handle_request()
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    httpd.daemon_threads = True
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
 
 
 def main():
@@ -63,44 +65,61 @@ def main():
         return 1
 
     os.makedirs(a.out, exist_ok=True)
-    port_holder, stop = [], threading.Event()
-    threading.Thread(target=serve, args=(BASE, port_holder, stop), daemon=True).start()
-    for _ in range(50):
-        if port_holder:
-            break
-        time.sleep(0.1)
-    if not port_holder:
-        print("本機 http server 啟動失敗")
+    try:
+        httpd = serve(BASE)
+    except OSError as e:
+        print(f"本機 http server 啟動失敗: {e}")
         return 1
-    origin = f"http://127.0.0.1:{port_holder[0]}"
+    origin = f"http://127.0.0.1:{httpd.server_address[1]}"
     print(f"本機站台: {origin}")
 
     done, failed = [], []
+    t0 = time.time()
     with sync_playwright() as p:
         browser = p.chromium.launch(args=["--force-color-profile=srgb"])
-        # 寬度要夠, 四宮格才會是 2 欄 (rank.html 在 900px 以下會塌成 1 欄)
-        page = browser.new_page(viewport={"width": 1500, "height": 1400},
-                                device_scale_factor=2)   # 2x = 文字銳利
+        # ① 四個分頁先全部送出去載入 (goto 只等到「開始收到回應」就返回, 不等載完)
+        pages = []
         for fname, qs in RANK_SHOTS:
-            out = os.path.join(a.out, fname + ".png")
             url = f"{origin}/rank.html?{qs}"
-            print(f"截圖 {fname} … {url}  (只截 {SEL})")
+            print(f"載入 {fname} … {url}")
             try:
-                page.goto(url, wait_until="networkidle", timeout=60000)
+                # 寬度要夠, 四宮格才會是 2 欄 (rank.html 在 900px 以下會塌成 1 欄)
+                page = browser.new_page(viewport={"width": 1500, "height": 1400},
+                                        device_scale_factor=2)   # 2x = 文字銳利
+                page.goto(url, wait_until="commit", timeout=60000)
+                pages.append((fname, page))
+            except Exception as e:      # 單張失敗不影響其他張(信件本來就容忍缺圖)
+                print(f"  失敗: {fname} — {type(e).__name__}: {e}")
+                failed.append(fname)
+        # ② 逐一確認就緒 (條件與以前相同: 網路靜止 + 表格有列 + 截圖模式的標題有出現)
+        ready = []
+        for fname, page in pages:
+            try:
+                page.wait_for_load_state("networkidle", timeout=60000)
                 page.wait_for_selector(f"{SEL} table tr", timeout=30000)
                 # 標題是截圖模式才長出來的, 沒出現就代表 URL 參數沒被吃到 → 當作失敗
                 page.wait_for_selector(".rank-cap:not([style*='display: none'])", timeout=10000)
-                page.wait_for_timeout(500)
+                ready.append((fname, page))
+            except Exception as e:
+                print(f"  失敗: {fname} — {type(e).__name__}: {e}")
+                failed.append(fname)
+        # ③ 全部就緒後再等 0.5 秒讓版面定下來 (以前每張各等一次), 然後依序截圖 (只截 SEL 這個元素)
+        if ready:
+            ready[-1][1].wait_for_timeout(500)
+        for fname, page in ready:
+            out = os.path.join(a.out, fname + ".png")
+            try:
                 page.locator(SEL).screenshot(path=out)
                 print(f"  完成: {out}  ({os.path.getsize(out)//1024} KB)")
                 done.append(fname)
-            except Exception as e:      # 單張失敗不影響其他張(信件本來就容忍缺圖)
+            except Exception as e:
                 print(f"  失敗: {fname} — {type(e).__name__}: {e}")
                 failed.append(fname)
         browser.close()
 
-    stop.set()
-    print(f"\n完成 {len(done)}/{len(RANK_SHOTS)} 張" + (f";失敗: {', '.join(failed)}" if failed else ""))
+    httpd.shutdown()
+    print(f"\n完成 {len(done)}/{len(RANK_SHOTS)} 張 ({time.time() - t0:.1f}s)"
+          + (f";失敗: {', '.join(failed)}" if failed else ""))
     return 0 if done else 1
 
 

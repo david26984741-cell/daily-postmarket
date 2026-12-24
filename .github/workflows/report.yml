@@ -5,6 +5,11 @@ name: 每日股期報告
 # 所以不論是排程 15:35 主班次、21:35 備援, 還是手動 Run workflow, 報告都會緊接著寄出。
 # 來源成功或失敗都會接著跑 (部署失敗不擋寄信); 同一份資料只寄一次 (用 cache 防重複, 避免多個班次各寄一封)。
 # 注意: 本 repo 為公開, 報告不寫檔、不 commit、不部署, 僅在記憶體處理後寄出。
+#
+# 2026/12 加速 (整個 job 約 55 秒 → 約 25~30 秒):
+#   · 產圖用的 Python 套件 (matplotlib / playwright) 裝在 venv 裡, 連同 Chromium、中文字型整包快取,
+#     平常不必 pip install (以前每次都要裝一遍, 約 12~15 秒)。
+#   · 四組產圖程式同時跑 (tools/report_images.py); 排行截圖四個分頁同時載入; 選擇權籌碼圖的三個來源同時抓。
 
 on:
   workflow_run:
@@ -16,17 +21,22 @@ on:
         description: "忽略防重複, 強制再寄一次 (測試用填 yes)"
         required: false
         default: "no"
+      dry_run:
+        description: "測試用: 照常產圖但不寄信、也不記成已寄 (yes/no)。圖可在本次執行的 Artifacts 下載"
+        required: false
+        default: "no"
 
 permissions:
   contents: read
 
 concurrency:
-  group: daily-postmarket-report
+  # dry_run 不寄信 → 自己排一隊, 不影響正式班次
+  group: ${{ github.event.inputs.dry_run == 'yes' && 'daily-postmarket-report-dryrun' || 'daily-postmarket-report' }}
   cancel-in-progress: false
 
 env:
-  # Playwright 鎖版本:不鎖的話它每次升版都換一版 Chromium, 下面那個固定 key 的快取就對不上,
-  # 變成每天重新下載 ~150MB。要升級:改這個數字即可 (快取 key 跟著變, 會自動重建)。
+  # Playwright 鎖版本:不鎖的話它每次升版都換一版 Chromium, 下面的產圖環境快取就對不上,
+  # 變成每天重新下載。要升級:改這個數字即可 (快取 key 跟著變, 會自動重建)。
   PLAYWRIGHT_VERSION: "1.65.2"
 
 jobs:
@@ -49,9 +59,11 @@ jobs:
     steps:
       # 只取報告用得到的檔案。整個 repo 有 600MB+ (data/stocks 佔 440MB), 報告完全用不到那些。
       # 新增報告會讀的檔案/目錄時, 記得加進這份清單。
+      # 手動觸發時用畫面上選的分支 (平常就是 main; 選別的分支 = 測試那個分支, 請搭配 dry_run=yes)。
       - uses: actions/checkout@v4
         with:
-          ref: main            # 取開跑當下最新版 (資料已由來源 workflow commit)
+          # 取開跑當下最新版 (資料已由來源 workflow commit)
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.ref_name || 'main' }}
           sparse-checkout: |
             /*.html
             /*.py
@@ -62,6 +74,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - uses: actions/setup-python@v5
+        id: py
         with:
           python-version: "3.11"
 
@@ -83,52 +96,80 @@ jobs:
           path: .sent
           key: report-sent-${{ steps.d.outputs.date }}-${{ steps.d.outputs.sig }}
 
+      # 要不要往下做: 這份資料沒寄過 → 做; 寄過了 → 只有 force=yes 或 dry_run=yes 才做。
+      - name: 要不要寄
+        id: go
+        env:
+          HIT: ${{ steps.sent.outputs.cache-hit }}
+          IN_FORCE: ${{ github.event.inputs.force }}
+          IN_DRY: ${{ github.event.inputs.dry_run }}
+        run: |
+          if [ "$HIT" = "true" ] && [ "$IN_FORCE" != "yes" ] && [ "$IN_DRY" != "yes" ]; then
+            echo "yes=false" >> "$GITHUB_OUTPUT"
+            echo "資料日期 ${{ steps.d.outputs.date }} 這份資料已寄過報告, 略過。" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          fi
+
       # 「缺圖版已寄過」的記號 (2026/11/24 加)。附圖沒到齊的信不算寄完 (不寫 .sent),
       # 下一個班次會重畫重寄;但同一份資料的缺圖版最多只寄一封 —— 之後幾班若還是缺就不再寄,
       # 直到 10 張到齊才補寄完整版。避免安裝整天壞掉時每小時收一封。
       - name: 缺圖版記號
-        if: steps.sent.outputs.cache-hit != 'true' || github.event.inputs.force == 'yes'
+        if: steps.go.outputs.yes == 'true'
         uses: actions/cache@v4
         with:
           path: .partial
           key: report-partial-${{ steps.d.outputs.date }}-${{ steps.d.outputs.sig }}
 
-      # 相依套件快取: pip 輪子 + Playwright 的 Chromium(約 150MB)。
-      # 不快取的話每天重下, 慢的日子整步驟要 9 分鐘以上 (2026/08/19 就是這樣被 timeout 砍掉)。
-      # key 帶 Playwright 版本 (Chromium 版本跟著它走);其餘相依很穩定, 要強制更新就把 v2 改成 v3。
-      - name: 相依套件快取 (pip / Chromium)
-        if: steps.sent.outputs.cache-hit != 'true' || github.event.inputs.force == 'yes'
-        uses: actions/cache@v4
+      # 產圖環境整包快取: venv (matplotlib + playwright) + Chromium + 中文字型。
+      #   · key 帶 Python 完整版號 (venv 綁定直譯器路徑) 與 Playwright 版本 (Chromium 版本跟著它走)。
+      #   · 只有「完整裝好」的環境才會被存起來 (最後面的「儲存產圖環境」步驟), 壞掉的環境不會進快取。
+      #   · 要強制重建: 把 key 結尾的 v1 改成 v2。
+      # 歷史教訓: 2026/08/19 沒快取 → 安裝 9 分鐘被 timeout 砍掉, 整封信沒寄;
+      #           2026/11/24 apt 鏡像極慢 → 字型裝不起來連帶 matplotlib 沒裝, 只剩 4 張圖。
+      #           所以這裡一律不依賴 apt (只當最後備援), 而且任何一項失敗都不影響其他項與寄信。
+      - name: 產圖環境快取 (venv / Chromium / 字型)
+        id: envc
+        if: steps.go.outputs.yes == 'true'
+        uses: actions/cache/restore@v4
         with:
           path: |
-            ~/.cache/pip
+            .venv
             ~/.cache/ms-playwright
-          key: report-deps-${{ runner.os }}-v2-pw${{ env.PLAYWRIGHT_VERSION }}
+            ~/.cache/noto-cjk
+          key: report-env-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-pw${{ env.PLAYWRIGHT_VERSION }}-v1
 
-      # 中文字型檔 (Noto Sans CJK, 約 40MB) 也快取起來。
-      # 2026/11/24 事故:Ubuntu 套件鏡像只有 ~300 kB/s, apt 下載 61MB 的 fonts-noto-cjk 撞到 240 秒上限,
-      # 腳本中斷 → 排在後面的 matplotlib 也沒裝 → 附圖 0~4、9 全部失敗, 信裡只剩 4 張排行截圖。
-      - name: 中文字型快取
-        id: fontcache
-        if: steps.sent.outputs.cache-hit != 'true' || github.event.inputs.force == 'yes'
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/noto-cjk
-          key: report-font-noto-cjk-v1
-
-      # matplotlib + 中文字型:附圖 0~4、9 都靠它。
-      #   ① 先裝 matplotlib (PyPI, 快且有 pip 快取), 不再排在字型後面被連坐。
-      #   ② 字型優先用快取;沒有才從 GitHub 官方 noto-cjk repo 直接下載 .ttc (GitHub→GitHub 很快),
-      #      最後才退回 apt (慢、會卡)。都失敗也照樣畫圖 (中文變方塊), 不讓整張圖消失。
-      - name: 安裝 matplotlib 與中文字型
-        if: steps.sent.outputs.cache-hit != 'true' || github.event.inputs.force == 'yes'
-        timeout-minutes: 10
-        continue-on-error: true    # 裝不起來只是沒附圖, 信照寄
+      # 快取命中時這一步只做檢查 (約 2 秒); 缺什麼才裝什麼。裝不起來只是少幾張圖, 信照寄。
+      #   matplotlib            附圖 0~4、9
+      #   中文字型 (Noto CJK)   沒有的話圖上的中文變方塊。優先用快取; 沒有才從 GitHub 官方 noto-cjk repo 下載 .ttc;
+      #                         最後才退回 apt (慢、會卡)
+      #   Playwright + Chromium 排行截圖 5~8。只裝 headless shell (預設的無頭模式本來就用它, 體積小一半);
+      #                         先試著直接啟動, 真的缺系統函式庫才跑 install-deps (那一步走 apt, 11/24 花了將近 7 分鐘)
+      - name: 準備產圖環境
+        id: env
+        if: steps.go.outputs.yes == 'true'
+        timeout-minutes: 15
+        continue-on-error: true
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           set +e
-          timeout 300 pip install --quiet matplotlib || echo "::warning::matplotlib 安裝失敗"
+          V=.venv
+          has() { [ -x "$V/bin/python" ] && "$V/bin/python" -c "$1" >/dev/null 2>&1; }
+          if ! has "import sys"; then rm -rf "$V"; python -m venv "$V"; fi
+          has "import matplotlib, numpy" \
+            || timeout 300 "$V/bin/python" -m pip install --quiet --disable-pip-version-check matplotlib \
+            || echo "::warning::matplotlib 安裝失敗"
+          PWOK="from importlib.metadata import version as v; assert v('playwright') == '$PLAYWRIGHT_VERSION'"
+          has "$PWOK" \
+            || timeout 180 "$V/bin/python" -m pip install --quiet --disable-pip-version-check "playwright==$PLAYWRIGHT_VERSION" \
+            || echo "::warning::playwright 安裝失敗"
+
+          # Chromium 啟動測試放背景跑 (約 1 秒), 同時處理字型
+          LAUNCH="from playwright.sync_api import sync_playwright as s; p=s().start(); p.chromium.launch().close(); p.stop()"
+          rm -f .chromium-ok
+          ( has "$PWOK" && has "$LAUNCH" && touch .chromium-ok ) &
+
           D=~/.cache/noto-cjk; mkdir -p "$D"
           RAW=https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTC
           for w in Regular Bold; do
@@ -145,66 +186,65 @@ jobs:
           fi
           sudo mkdir -p /usr/share/fonts/opentype/noto && sudo cp "$D"/*.ttc /usr/share/fonts/opentype/noto/ 2>/dev/null
           fc-cache -f >/dev/null
-          ls -la "$D"; fc-list :lang=zh family | head -3
-          python -c "import matplotlib; print('matplotlib', matplotlib.__version__)"
+          ls -la "$D"
 
-      # Playwright + Chromium:只有排行截圖 5~8 需要。
-      # Chromium 本體走 Playwright 自己的 CDN 且有快取;系統函式庫 runner 映像檔多半已具備 (內建 Google Chrome),
-      # 先試著直接啟動, 真的缺函式庫才跑 install-deps (那一步走 apt, 11/24 花了將近 7 分鐘)。
-      - name: 安裝 Playwright (排行截圖用)
-        if: steps.sent.outputs.cache-hit != 'true' || github.event.inputs.force == 'yes'
-        timeout-minutes: 12
-        continue-on-error: true
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          timeout 180 pip install --quiet "playwright==$PLAYWRIGHT_VERSION"
-          timeout 300 python -m playwright install chromium
-          if python -c "from playwright.sync_api import sync_playwright as s; p=s().start(); p.chromium.launch().close(); p.stop()"; then
-            echo "Chromium 可直接啟動, 略過 install-deps"
-          else
-            echo "缺系統函式庫 → install-deps"
-            timeout 540 sudo -E env "PATH=$PATH" python -m playwright install-deps chromium
+          # 四組產圖程式等一下會同時啟動, 這裡先讓 matplotlib 建好字型清單 (順便確認找得到中文字型)
+          OK=true
+          FONT="import matplotlib, matplotlib.font_manager as fm; fm.findfont('Noto Sans CJK %s', fallback_to_default=False)"
+          has "$(printf "$FONT" TC)" || has "$(printf "$FONT" JP)" \
+            || { OK=false; echo "::warning::matplotlib 或中文字型不可用 (圖 0~4、9 會失敗或中文變方塊)"; }
+
+          wait
+          if [ ! -f .chromium-ok ]; then
+            timeout 300 "$V/bin/python" -m playwright install --only-shell chromium \
+              || timeout 300 "$V/bin/python" -m playwright install chromium
+            if has "$PWOK" && has "$LAUNCH"; then touch .chromium-ok; else
+              echo "缺系統函式庫 → install-deps"
+              timeout 540 sudo -E env "PATH=$PATH" "$V/bin/python" -m playwright install-deps chromium
+              has "$PWOK" && has "$LAUNCH" && touch .chromium-ok
+            fi
           fi
+          [ -f .chromium-ok ] || { OK=false; echo "::warning::Chromium 無法啟動 (排行截圖 5~8 會失敗)"; }
+          rm -f .chromium-ok
 
-      # 圖 0: 盤後籌碼快報 — 讀 data/flash.json (daily.yml 已抓好), 檔名 0_ 排在信件第一張
-      - name: 產生盤後籌碼快報 (1 張)
-        id: flash
-        if: steps.sent.outputs.cache-hit != 'true' || github.event.inputs.force == 'yes'
-        continue-on-error: true
-        run: python tools/flash.py render --out .shots
+          echo "complete=$OK" >> "$GITHUB_OUTPUT"
+          du -sh "$V" ~/.cache/ms-playwright 2>/dev/null
+          echo "產圖環境完整: $OK (快取命中: ${{ steps.envc.outputs.cache-hit || 'false' }})"
 
-      # 圖 1~4: 直接讀 data/*.json 自己畫 (不截網頁 → 不受版面限制、不必等部署)
-      - name: 產生圖表 (4 張)
-        id: charts
-        if: steps.sent.outputs.cache-hit != 'true' || github.event.inputs.force == 'yes'
+      # 附圖 10 張, 四組同時產生 (tools/report_images.py):
+      #   0     盤後籌碼快報 — 讀 data/flash.json (daily.yml 已抓好), 檔名 0_ 排在信件第一張
+      #   1~4   直接讀 data/*.json 自己畫 (不截網頁 → 不受版面限制、不必等部署)
+      #   5~8   增減排行四宮格 — 表格型, 以網頁截圖處理
+      #   9     選擇權籌碼 (OI 金額變化分布) — runner 即時抓期交所/證交所當日資料, 不進 repo
+      # 任何一組失敗都不擋寄信 (缺的圖信件標題會標出來, 下一班次到齊後補寄)。
+      - name: 產生附圖 (10 張, 四組同時)
+        id: img
+        if: steps.go.outputs.yes == 'true'
         continue-on-error: true
-        run: python tools/charts.py --out .shots --days 60
-
-      # 圖 5: 增減排行四宮格 — 表格型, 仍以網頁截圖處理
-      - name: 產生排行截圖 (4 張)
-        id: shots
-        if: steps.sent.outputs.cache-hit != 'true' || github.event.inputs.force == 'yes'
-        continue-on-error: true
-        run: python tools/shots.py --out .shots
-
-      # 圖 6: 選擇權籌碼 (OI 金額變化分布) — runner 即時抓期交所/證交所當日資料, 不進 repo
-      - name: 產生選擇權籌碼圖 (1 張)
-        id: optchips
-        if: steps.sent.outputs.cache-hit != 'true' || github.event.inputs.force == 'yes'
-        continue-on-error: true
-        run: python tools/optchips.py --fetch --out .shots
+        timeout-minutes: 12
+        run: |
+          PY=python
+          if [ -x .venv/bin/python ]; then PY=.venv/bin/python; fi
+          $PY tools/report_images.py --out .shots --days 60
 
       - name: 產生並寄出報告
-        if: steps.sent.outputs.cache-hit != 'true' || github.event.inputs.force == 'yes'
+        if: steps.go.outputs.yes == 'true'
         env:
           MAIL_USER: ${{ secrets.MAIL_USER }}
           MAIL_PASS: ${{ secrets.MAIL_PASS }}
           MAIL_TO:   ${{ secrets.MAIL_TO }}
           SHOTS_DIR: .shots
+          IN_FORCE: ${{ github.event.inputs.force }}
+          IN_DRY: ${{ github.event.inputs.dry_run }}
         run: |
           MISS=$(python tools/report.py --missing-shots)
-          if [ "$MISS" != "0" ] && [ -f .partial/ok ] && [ "${{ github.event.inputs.force }}" != "yes" ]; then
+          if [ "$IN_DRY" = "yes" ]; then
+            # 測試: 組好信件內容但不寄, 也不留「已寄」記號 (不影響之後正式寄送)
+            DRY_RUN=1 python tools/report.py
+            echo "dry_run: 沒有寄信 (附圖缺 $MISS 張)" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$MISS" != "0" ] && [ -f .partial/ok ] && [ "$IN_FORCE" != "yes" ]; then
             echo "::warning::附圖仍缺 $MISS 張, 但這份資料的缺圖版已寄過 → 本次不重寄, 等下一班次"
             exit 0
           fi
@@ -218,7 +258,7 @@ jobs:
 
       # 供除錯: 在 Actions 頁面可直接下載當次截圖, 不進 repo
       - name: 保留圖片供檢視 (artifact)
-        if: always() && (steps.flash.outcome == 'success' || steps.charts.outcome == 'success' || steps.shots.outcome == 'success')
+        if: always() && steps.img.outputs.count != '' && steps.img.outputs.count != '0'
         uses: actions/upload-artifact@v4
         with:
           name: shots-${{ steps.d.outputs.date }}
@@ -227,6 +267,14 @@ jobs:
           include-hidden-files: true
           retention-days: 7
 
-      - name: 已寄過就略過
-        if: steps.sent.outputs.cache-hit == 'true' && github.event.inputs.force != 'yes'
-        run: echo "資料日期 ${{ steps.d.outputs.date }} 今日已寄過報告, 略過。"
+      # 放在寄信之後: 壓縮上傳幾百 MB 要好幾秒, 不該讓信晚到。只有「這次是現裝的、而且完整」才存。
+      - name: 儲存產圖環境 (只有快取沒命中時)
+        if: always() && steps.env.outputs.complete == 'true' && steps.envc.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .venv
+            ~/.cache/ms-playwright
+            ~/.cache/noto-cjk
+          key: report-env-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-pw${{ env.PLAYWRIGHT_VERSION }}-v1

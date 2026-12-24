@@ -275,28 +275,27 @@ def _table(rows, cfg, title, note):
 
 
 def fill_samt5(rank):
-    """rank.json 若無 samt5 (舊版 scrape.py 產生的檔), 就地由 data/kline 補算,
-    使 ⑥股期/現貨成交 條件不會因為欄位缺漏而全部落空。"""
+    """rank.json 若無 samt5 (舊版 scrape.py 產生的檔), 就地由現股日K補算,
+    使 ⑥股期/現貨成交 條件不會因為欄位缺漏而全部落空。
+    現股日K經 datastore 讀取 (一天一檔; sparse checkout 沒取出的日檔會自動向 git 要)。"""
     rows = rank.get("rows", [])
     if any(r.get("samt5") for r in rows):
         return
     latest = rank.get("date", "")
-    kd = os.path.join(DATA, "kline")
+    sids = sorted({r.get("sid") for r in rows if r.get("sid")})
+    if not sids:
+        return
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import datastore
+        ok = lambda k: bool(k) and len(k) >= 5 and k[3] and k[4]
+        got = datastore.tail("kline", sids,
+                             lambda sid, recs: sum(1 for _, k in recs if ok(k)) >= 5, upto=latest)
+    except Exception as e:                      # 補算只是退路, 失敗不該讓報告寄不出去
+        print(f"samt5 補算略過: {e}")
+        return
     for r in rows:
-        sid = r.get("sid")
-        if not sid:
-            continue
-        try:
-            recs = json.load(open(os.path.join(kd, f"{sid}.json"), encoding="utf-8"))["records"]
-        except Exception:
-            continue
-        vals = []
-        for d in sorted((d for d in recs if d <= latest), reverse=True):
-            k = recs[d]
-            if k and len(k) >= 5 and k[3] and k[4]:
-                vals.append(k[3] * k[4])
-                if len(vals) >= 5:
-                    break
+        vals = [k[3] * k[4] for _, k in got.get(r.get("sid")) or [] if ok(k)][:5]
         if vals:
             r["samt5"] = round(sum(vals) / len(vals))
 

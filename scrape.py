@@ -12,23 +12,38 @@
   6. 大額交易人股票期貨 <- largeTraderFutQry (各個股期貨, 依「契約名稱」對齊, 每檔獨立)
 
 設計重點 (對應需求):
-  - 嚴格驗證「來源頁顯示的資料日期 == 今天」, 否則等 30 分鐘重試 (可調), 多次失敗則標註「資料未更新」, 不以舊資料假冒。
+  - 嚴格驗證「來源頁顯示的資料日期 == 今天」, 否則每 45 秒再問一次、最多等 15 分鐘 (可調),
+    仍沒有就標註「資料未更新」, 不以舊資料假冒 (之後的補位班次會再抓)。
   - 歷史資料以「日期」為鍵 append, 不覆蓋舊資料 (至少保留一年, 預設無限累積)。
   - 個股期貨一律以「商品代碼 / 契約名稱」對齊, 不用排序位置; 新增/下架自動處理。
   - 休市判斷: 週末 + holidays.txt + 「來源無當日資料」三重保護。
 
-GitHub Actions 每交易日 15:00 後觸發。本地測試: python scrape.py --date 2026/06/23 --no-retry
+2026/12 改版 (速度):
+  - 各來源「同時」抓 (net.Prefetch), 處理仍照原本順序 — 等網路的時間疊在一起, 邏輯沒變。
+  - 個股三組資料 (部位 / 現股日K / 股期日K) 改存「一天一檔」(datastore.py),
+    每天只新增 3 個小檔, 不再把 1,185 個全史檔案整個重寫。
+  - 排行 (rank.json) 只讀最近約 30 個日檔就能算, 不必載入全史。
+
+GitHub Actions 每交易日 15:00 後觸發, 入口是 tools/daily.py (同時跑這支與盤後快報)。
+本地測試: python scrape.py --date 2026/06/23 --no-retry
 """
 
-import os, sys, json, time, argparse, datetime, urllib.request, urllib.error
+import os, sys, json, time, argparse, datetime
+from concurrent.futures import ThreadPoolExecutor
+
+import net
+import datastore
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-DATA = os.path.join(BASE, "data")
+DATA = datastore.DATA
+# 下面三個是「舊格式」目錄 (一檔股票一個全史 JSON)。2026/12 起資料改存 data/days/ (見 datastore.py),
+# 這三個目錄只會出現在部署出去的網站裡 (tools/build_site.py 還原), 程式不再直接讀寫。
 STOCKS = os.path.join(DATA, "stocks")
 
 TAIFEX = "https://www.taifex.com.tw/cht/3/"
 TWSE_BFI = "https://www.twse.com.tw/rwd/zh/fund/BFI82U"
 TWSE_MI  = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX"
+TWSE_MI_OLD = "https://www.twse.com.tw/exchangeReport/MI_INDEX"     # 舊版路徑, 新版失敗時的備援
 TPEX_DQ  = "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes"
 KLINE = os.path.join(DATA, "kline")
 
@@ -40,22 +55,27 @@ SRC = {
     "largeFut":     TAIFEX + "largeTraderFutDown",
 }
 
-RETRY_WAIT = int(os.environ.get("RETRY_WAIT", "1800"))   # 30 分鐘
-MAX_RETRY  = int(os.environ.get("MAX_RETRY", "6"))       # 最多重試次數
-UA = "Mozilla/5.0 (compatible; daily-postmarket-bot/1.0)"
+# 期交所當日資料「還沒公布」時: 每 POLL_WAIT 秒再問一次, 整次執行最多等 POLL_MAX 秒。
+# (舊版是一次睡 30 分鐘、最多 6 次。現在有每小時的補位班次會接手, 不必在同一個 job 裡枯等;
+#  而且 30 分鐘一跳太粗 — 資料在第 2 分鐘公布也要等到第 30 分鐘才會發現。)
+POLL_WAIT = int(os.environ.get("POLL_WAIT", "45"))
+POLL_MAX  = int(os.environ.get("POLL_MAX", "900"))
+UA = net.UA
 # TWSE/TPEx 的 WAF 會間歇性阻擋非瀏覽器 UA (HTTP 307), 對這兩來源一律使用瀏覽器 UA。
-BROWSER_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-              "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+BROWSER_UA = net.BROWSER_UA
 
 
 # ----------------------------------------------------------------------------- helpers
 def now_taipei():
     """台北時間 (UTC+8, 台灣無夏令時間)。不依賴 TZ 環境變數 — GitHub runner 實測會忽略它。"""
-    return datetime.datetime.utcnow() + datetime.timedelta(hours=8)
+    utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    return utc + datetime.timedelta(hours=8)
 
 
 def log(msg):
-    print(f"[{now_taipei():%H:%M:%S}] {msg}", flush=True)
+    # 一次寫出整行 (含換行): 多個來源同時抓的時候, 兩行不會黏在一起
+    sys.stdout.write(f"[{now_taipei():%H:%M:%S}] {msg}\n")
+    sys.stdout.flush()
 
 def num(s):
     s = (s or "").strip().replace(",", "")
@@ -69,36 +89,30 @@ def num(s):
         except ValueError:
             return 0
 
-def http_get(url, params=None, big5=False, timeout=40, headers=None):
-    if params:
-        from urllib.parse import urlencode
-        url = url + "?" + urlencode(params)
+def http_get(url, params=None, big5=False, timeout=40, headers=None, **kw):
+    """GET。連線細節 (同站限流、暫時性錯誤快速重試、整體時限、gzip) 都在 net.request;
+    kw 可傳 tries / deadline / hedge / fresh / label。
+    big5=True 以 cp950 解碼: Big5 超集, 可正確解碼「碁」「堃」等罕字, 避免契約名稱出現亂碼。"""
     h = {"User-Agent": UA}
     if headers:
         h.update(headers)
-    req = urllib.request.Request(url, headers=h)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        raw = r.read()
-    # cp950 為 Big5 超集, 可正確解碼「碁」「堃」等罕字, 避免契約名稱出現亂碼
-    return raw.decode("cp950", errors="replace") if big5 else raw.decode("utf-8", errors="replace")
+    return net.request(url, params=params, big5=big5, timeout=timeout, headers=h, **kw)
 
-def http_post(url, data, big5=False, timeout=90, headers=None):
+def http_post(url, data, big5=False, timeout=90, headers=None, **kw):
     """POST 表單。TAIFEX 部分下載端點只吃 POST (例:每日行情『契約=全部』)。"""
-    from urllib.parse import urlencode
     h = {"User-Agent": BROWSER_UA,
          "Content-Type": "application/x-www-form-urlencoded",
          "Referer": TAIFEX + "futDailyMarketView"}
     if headers:
         h.update(headers)
-    req = urllib.request.Request(url, data=urlencode(data).encode("utf-8"), headers=h)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        raw = r.read()
-    return raw.decode("cp950", errors="replace") if big5 else raw.decode("utf-8", errors="replace")
+    kw.setdefault("deadline", max(120, timeout + 30))
+    return net.request(url, data=data, big5=big5, timeout=timeout, headers=h, **kw)
 
 
-def fetch_taifex_csv(key, date_slash):
+def fetch_taifex_csv(key, date_slash, fresh=False):
     """抓 TAIFEX 下載 CSV (Big5), 回傳已解析的列 (list[list[str]])。"""
-    txt = http_get(SRC[key], {"queryStartDate": date_slash, "queryEndDate": date_slash}, big5=True)
+    txt = http_get(SRC[key], {"queryStartDate": date_slash, "queryEndDate": date_slash}, big5=True,
+                   fresh=fresh, label=key)
     rows = []
     for line in txt.splitlines():
         if not line.strip():
@@ -114,10 +128,15 @@ def fetch_txf_range(start_slash, end_slash):
     txt = http_get(TAIFEX + "futDataDown",
                    {"down_type": "1", "commodity_id": "TX",
                     "queryStartDate": start_slash, "queryEndDate": end_slash}, big5=True)
+    return _parse_txf(txt.splitlines())
+
+
+def _parse_txf(lines):
+    """期貨每日行情 CSV 行 → {date: TX 近月結算價}。規則見 fetch_txf_range。"""
     best = {}          # date -> (vol, value)
     header = None
     i_close = i_vol = i_settle = i_sess = None
-    for line in txt.splitlines():
+    for line in lines:
         if not line.strip():
             continue
         cols = [c.strip() for c in line.split(",")]
@@ -183,9 +202,14 @@ def fetch_txk_range(commodity_id, start_slash, end_slash):
     txt = http_get(TAIFEX + "futDataDown",
                    {"down_type": "1", "commodity_id": commodity_id,
                     "queryStartDate": start_slash, "queryEndDate": end_slash}, big5=True)
+    return _parse_txk(txt.splitlines(), commodity_id)
+
+
+def _parse_txk(lines, commodity_id):
+    """期貨每日行情 CSV 行 → {date: {month, day, night, settle}}。規則見 fetch_txk_range。"""
     header, idx = None, {}
     day, night = {}, {}            # (date, month) -> bar ; date -> ...
-    for line in txt.splitlines():
+    for line in lines:
         if not line.strip():
             continue
         cols = [c.strip() for c in line.split(",")]
@@ -289,6 +313,59 @@ def _fut_rows_pick(lines, want_code=None):
     return best  # {(code,date): (vol, ohlc)}
 
 
+def fetch_futall_day(date_slash, fresh=False):
+    """期貨每日交易行情「契約=全部」單日下載 → CSV 行 (約 2,100 行, 含所有期貨商品、日盤與夜盤)。
+    股期日K (fetch_fkline_day)、台指期結算價 (fetch_txf_day)、指數期貨日K (fetch_txk_day)
+    都從這一份解析; 同一次執行內只會真的下載一次 (net 的快取), 舊版是 1 + 1 + 5 = 7 次。"""
+    txt = http_post(TAIFEX + "futDataDown", {
+        "down_type": "1",
+        "commodity_id": "all",            # ← 契約「全部」; 留空只會回標題列
+        "commodity_id2": "",
+        "queryStartDate": date_slash,
+        "queryEndDate": date_slash,
+    }, big5=True, fresh=fresh, label="futDataDown 全部契約")
+    return [l for l in txt.splitlines() if l.strip()]
+
+
+def fetch_txf_day(date_slash):
+    """當日台指期近月結算價 {date: 值}。先從「全部契約」那份解析; 裡面沒有當日 TX 才退回
+    原本的單一商品查詢 (fetch_txf_range) — 兩條路走同一個解析器 (_parse_txf)。"""
+    try:
+        out = _parse_txf(fetch_futall_day(date_slash))
+        if out.get(date_slash):
+            return {date_slash: out[date_slash]}
+    except Exception as e:
+        log(f"  台指期收盤: 全部契約下載失敗 ({e}), 改用單一商品查詢")
+    return fetch_txf_range(date_slash, date_slash)
+
+
+def fetch_txk_day(date_slash, products=None):
+    """當日指數期貨近月日K {商品代碼: {month, day, night, settle}}。
+    先從「全部契約」那份解析 (_parse_txk, 與 fetch_txk_range 同一個解析器);
+    哪個商品在裡面找不到當日資料, 那個商品才退回單一商品查詢。回傳 (結果, 沒資料的商品清單)。"""
+    products = list(products or TXK_PRODUCTS)
+    got, miss = {}, []
+    lines = None
+    try:
+        lines = fetch_futall_day(date_slash)
+    except Exception as e:
+        log(f"  指數期貨日K: 全部契約下載失敗 ({e}), 改用單一商品查詢")
+    for cid in products:
+        r = None
+        if lines:
+            r = _parse_txk(lines, cid).get(date_slash)
+        if not r:
+            try:
+                r = fetch_txk_range(cid, date_slash, date_slash).get(date_slash)
+            except Exception as e:
+                log(f"  指數日K {cid} 失敗: {e}")
+        if r:
+            got[cid] = r
+        else:
+            miss.append(cid)
+    return got, miss
+
+
 def fetch_fkline_day(date_slash, diag=False):
     """當日全市場股票期貨近月日K — 期交所「期貨每日交易行情下載」契約=全部, 一次請求搞定。
     端點 futDataDown 需 **POST**, 且「全部」是 commodity_id=all。
@@ -298,14 +375,7 @@ def fetch_fkline_day(date_slash, diag=False):
 
     歷史備註: 舊版走 Dailydownload 的 Daily_*.zip, 但那是「逐筆成交明細」(單日 135 萬列,
     只有成交價/量、沒有開高低收), 解析必然 0 筆 — 每日排程的股期日K 因此從上線起就沒成功過。"""
-    txt = http_post(TAIFEX + "futDataDown", {
-        "down_type": "1",
-        "commodity_id": "all",            # ← 契約「全部」; 留空只會回標題列
-        "commodity_id2": "",
-        "queryStartDate": date_slash,
-        "queryEndDate": date_slash,
-    }, big5=True)
-    lines = [l for l in txt.splitlines() if l.strip()]
+    lines = fetch_futall_day(date_slash)
     best = _fut_rows_pick(lines)
     # 第5欄 = 成交量(口)。與現股 kline 的 [開,高,低,收,成交股數] 對齊。
     # 舊資料只有 4 欄, 讀取端一律位置索引 0~3, 故加欄不影響既有頁面。
@@ -317,21 +387,29 @@ def fetch_fkline_day(date_slash, diag=False):
     return out
 
 
-def fetch_fkline_by_code(date_slash, codes, sleep=0.2):
+def fetch_fkline_by_code(date_slash, codes, sleep=0.0):
     """退路: 逐檔以 futDataDown 查當日股期日K (與 tools/backfill_fkline.py 同一路徑)。
-    每檔一次請求, 比 zip 慢得多, 僅在 zip 拿不到當日資料時使用。"""
+    每檔一次請求, 僅在「每日行情(全部)」拿不到當日資料時使用。
+    同時查幾檔由 net 的期交所車道決定 (預設 4), 300 檔約 1~2 分鐘 (舊版逐檔循序約 5 分鐘)。"""
     out = {}
     fails = 0
-    for code in sorted(codes):
-        try:
-            got = fetch_fkline_range(code, date_slash, date_slash)
-            if date_slash in got:
-                out[code] = got[date_slash]
-        except Exception as e:
-            fails += 1
-            if fails <= 3:                       # 只印前幾筆, 避免洗版
-                log(f"    {code}: {e}")
-        time.sleep(sleep)
+
+    def one(code):
+        if sleep:
+            time.sleep(sleep)
+        return fetch_fkline_range(code, date_slash, date_slash).get(date_slash)
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        futs = [(code, ex.submit(one, code)) for code in sorted(codes)]
+        for code, fut in futs:
+            try:
+                bar = fut.result()
+                if bar:
+                    out[code] = bar
+            except Exception as e:
+                fails += 1
+                if fails <= 3:                       # 只印前幾筆, 避免洗版
+                    log(f"    {code}: {e}")
     if fails:
         log(f"    (共 {fails} 檔查詢失敗)")
     return out
@@ -348,18 +426,15 @@ def fetch_fkline_range(code, start_slash, end_slash):
 
 FKLINE = os.path.join(DATA, "fkline")
 
-def append_fkline(code, date_slash, bar):
+def append_fkline(code, date_slash, bar, book=None):
     """bar = [開,高,低,收] 或 [開,高,低,收,成交量(口)]。
     2026/08 起新增第5欄成交量; 舊記錄維持 4 欄, 讀取端一律位置索引 0~3 故相容。
-    若新資料缺成交量而舊記錄已有, 保留舊值以免回填被覆蓋掉。"""
-    os.makedirs(FKLINE, exist_ok=True)
-    path = os.path.join(FKLINE, f"{code}.json")
-    doc = load_json(path, {"code": code, "records": {}})
-    old = doc["records"].get(date_slash)
-    if len(bar) < 5 and old and len(old) > 4:
-        bar = list(bar) + [old[4]]
-    doc["records"][date_slash] = bar
-    save_json(path, doc)
+    若新資料缺成交量而舊記錄已有, 保留舊值以免回填被覆蓋掉 (在 datastore.Book.put_fkline)。
+    book: 一次要寫很多筆時傳同一個 datastore.Book, 最後自己 flush(); 不傳就立刻寫入。"""
+    b = book or datastore.Book()
+    b.put_fkline(date_slash, code, bar)
+    if book is None:
+        b.flush()
 
 
 def csv_date_ok(rows, date_slash):
@@ -423,106 +498,165 @@ def _num_price(s):
         return None
 
 
-def fetch_kline_maps(date_yyyymmdd):
-    """個股現貨日K: 上市 (TWSE MI_INDEX) + 上櫃 (TPEx dailyQuotes) 合併。
-       回傳 {證券代號: [開, 高, 低, 收, 成交股數]}; 非交易日/來源無資料時回傳空 dict。"""
-    out = {}
-    # 上市 (瞬斷/被拒時重試, 避免歷史 K 留破洞)
-    for attempt in range(3):
+TWSE_HDR = {"User-Agent": BROWSER_UA,
+            "Referer": "https://www.twse.com.tw/zh/trading/historical/mi-index.html",
+            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "Accept-Language": "zh-TW,zh;q=0.9",
+            "X-Requested-With": "XMLHttpRequest"}
+TPEX_HDR = {"User-Agent": BROWSER_UA,
+            "Referer": "https://www.tpex.org.tw/zh-tw/mainboard/trading/info/pricing.html",
+            "Accept": "application/json"}
+
+
+def fetch_twse_quotes(date_yyyymmdd):
+    """上市全市場當日行情 (TWSE MI_INDEX, 一次請求)。
+    回傳 (行情, 名稱對照, 狀態):
+      行情     {證券代號: [開, 高, 低, 收, 成交股數]}
+      名稱對照 {正規化名稱: 證券代號}  — 新掛牌股期補證券代號用 (見 fetch_name_sid_map)
+      狀態     "ok"    有這一天的行情
+               "none"  證交所有回應, 但沒有這一天 (非交易日 / 尚未公布)
+               "error" 連不上, 或回應看不懂 (重試、換舊版端點後仍失敗)
+    為什麼要分 none / error: 舊版把「連不上」也當成沒資料, 只寫入上櫃那 50 檔就當作成功 —
+    2017~2026 的現股日K因此留下 112 天「缺上市」的破洞 (2026/12 盤點; tools/repair.py 可補)。"""
+    params = {"response": "json", "date": date_yyyymmdd, "type": "ALLBUT0999"}
+    obj = None
+    # 瞬斷/被擋 (防火牆回 HTML) 時重試; 第 3 次改打舊版端點路徑作為備援
+    for i, base in enumerate((TWSE_MI, TWSE_MI, TWSE_MI_OLD)):
         try:
-            # 第 3 次改打舊版端點路徑作為備援
-            base = TWSE_MI if attempt < 2 else "https://www.twse.com.tw/exchangeReport/MI_INDEX"
-            txt = http_get(base, {"response": "json", "date": date_yyyymmdd, "type": "ALLBUT0999"},
-                           headers={"User-Agent": BROWSER_UA,
-                                    "Referer": "https://www.twse.com.tw/zh/trading/historical/mi-index.html",
-                                    "Accept": "application/json, text/javascript, */*; q=0.01",
-                                    "Accept-Language": "zh-TW,zh;q=0.9",
-                                    "X-Requested-With": "XMLHttpRequest"})
-            obj = json.loads(txt)
-            if obj.get("stat") == "OK" and str(obj.get("date", "")) == date_yyyymmdd:
-                for tb in obj.get("tables", []):
-                    title = tb.get("title") or ""
-                    f = tb.get("fields") or []
-                    if "每日收盤行情" in title and "證券代號" in f:
-                        idx = {k: f.index(k) for k in ("證券代號", "開盤價", "最高價", "最低價", "收盤價", "成交股數")}
-                        for row in tb.get("data", []):
-                            sid = str(row[idx["證券代號"]]).strip()
-                            o, h, l, c = (_num_price(row[idx["開盤價"]]), _num_price(row[idx["最高價"]]),
-                                          _num_price(row[idx["最低價"]]), _num_price(row[idx["收盤價"]]))
-                            if c is not None:
-                                out[sid] = [o, h, l, c, num(row[idx["成交股數"]])]
-                        break
-            break   # 有回應 (含非交易日 stat!=OK) 即結束, 不需重試
-        except Exception as e:
-            log(f"  TWSE 行情錯誤(第{attempt+1}/3次): {e}")
-            if attempt < 2:
-                time.sleep(5)
-    # 上櫃 (民國年日期)
-    for attempt in range(3):
-        try:
-            roc = f"{int(date_yyyymmdd[:4])-1911}/{date_yyyymmdd[4:6]}/{date_yyyymmdd[6:]}"
-            txt = http_get(TPEX_DQ, {"date": roc, "response": "json"},
-                           headers={"User-Agent": BROWSER_UA,
-                                    "Referer": "https://www.tpex.org.tw/zh-tw/mainboard/trading/info/pricing.html",
-                                    "Accept": "application/json"})
-            obj = json.loads(txt)
-            for tb in (obj.get("tables") or [])[:1]:
-                f = tb.get("fields") or []
-                need = ("代號", "開盤", "最高", "最低", "收盤", "成交股數")
-                if not all(k in f for k in need):
-                    continue
-                idx = {k: f.index(k) for k in need}
-                for row in tb.get("data", []):
-                    sid = str(row[idx["代號"]]).strip()
-                    o, h, l, c = (_num_price(row[idx["開盤"]]), _num_price(row[idx["最高"]]),
-                                  _num_price(row[idx["最低"]]), _num_price(row[idx["收盤"]]))
-                    if c is not None and sid not in out:
-                        out[sid] = [o, h, l, c, num(row[idx["成交股數"]])]
+            obj = json.loads(http_get(base, params, headers=TWSE_HDR, timeout=30, fresh=(i > 0),
+                                      label="MI_INDEX 全市場行情"))
             break
         except Exception as e:
-            log(f"  TPEx 行情錯誤(第{attempt+1}/3次): {e}")
-            if attempt < 2:
-                time.sleep(5)
+            log(f"  TWSE 行情錯誤(第{i+1}/3次): {e}")
+    if obj is None:
+        return {}, {}, "error"
+    out, names = {}, {}
+    for tb in obj.get("tables", []):
+        f = tb.get("fields") or []
+        if "證券代號" in f and "證券名稱" in f:
+            si, ni = f.index("證券代號"), f.index("證券名稱")
+            for row in tb.get("data", []):
+                names[_norm_name(row[ni])] = str(row[si]).strip()
+    if not (obj.get("stat") == "OK" and str(obj.get("date", "")) == date_yyyymmdd):
+        return {}, names, "none"
+    found = False
+    for tb in obj.get("tables", []):
+        title = tb.get("title") or ""
+        f = tb.get("fields") or []
+        if "每日收盤行情" in title and "證券代號" in f:
+            found = True
+            idx = {k: f.index(k) for k in ("證券代號", "開盤價", "最高價", "最低價", "收盤價", "成交股數")}
+            for row in tb.get("data", []):
+                sid = str(row[idx["證券代號"]]).strip()
+                o, h, l, c = (_num_price(row[idx["開盤價"]]), _num_price(row[idx["最高價"]]),
+                              _num_price(row[idx["最低價"]]), _num_price(row[idx["收盤價"]]))
+                if c is not None:
+                    out[sid] = [o, h, l, c, num(row[idx["成交股數"]])]
+            break
+    if not found or not out:
+        # 說是當日、也說 OK, 卻找不到「每日收盤行情」表 → 格式變了或回應不完整, 不能當成「沒資料」
+        log("  TWSE 行情: 回應為當日但找不到每日收盤行情表")
+        return {}, names, "error"
+    return out, names, "ok"
+
+
+def fetch_tpex_quotes(date_yyyymmdd):
+    """上櫃全市場當日行情 (TPEx dailyQuotes, 民國年日期)。回傳格式同 fetch_twse_quotes。
+
+    櫃買中心常常卡住 (2026/12 的 22 次執行有 10 次遇到, 一卡 45~120 秒, 舊版循序重試最長等 190 秒)。
+    2026/12/23 21:28 在 GitHub runner 實測 (tools/netprobe.py): 連續 6 次請求有 3 次不成 ——
+    2 次連上了但 30 秒等不到回應、1 次下載到一半停住; 成功的 6 次花 4.7~15.3 秒 (多數 5 秒上下);
+    同時發 3 份則 3 份都在 6 秒內回來。卡住的是「那一條連線」, 不是整個網站。
+    所以用「避險請求」: 一開始就發 2 份, 之後每 4 秒還沒有結果再加發一份, 最多同時 6 份,
+    誰先完整回來用誰; 整體最多 90 秒。
+
+    為什麼不換小一點的查法 (同日真機逐檔比對, tools/netprobe.py --variants):
+    這張表連權證都回 (1 萬多列, 約 2 MB), 而 afterTrading/otc?type=EW 只有 1 千列 ——
+    兩者的開高低收每一檔都相同, 但成交股數不同 (otc 不含零股與盤後定價)。現有資料的成交量是這張表的口徑, 所以不能換。
+    這張表本身不吃 type / id 參數 (帶了照樣整包回)。"""
+    roc = f"{int(date_yyyymmdd[:4])-1911}/{date_yyyymmdd[4:6]}/{date_yyyymmdd[6:]}"
+    obj = None
+    for i in range(2):
+        try:
+            obj = json.loads(http_get(TPEX_DQ, {"date": roc, "response": "json"}, headers=TPEX_HDR,
+                                      timeout=45, deadline=90 if i == 0 else 30, hedge=(4, 6, 2),
+                                      fresh=(i > 0), label="櫃買 全市場行情"))
+            break
+        except Exception as e:
+            log(f"  TPEx 行情錯誤(第{i+1}/2次): {e}")
+    if obj is None:
+        return {}, {}, "error"
+    return parse_tpex_quotes(obj, date_yyyymmdd)
+
+
+def parse_tpex_quotes(obj, date_yyyymmdd):
+    """櫃買行情回應 (JSON 物件) → (行情, 名稱對照, 狀態)。與抓取分開, tools/netprobe.py 比較不同查法時共用。"""
+    out, names = {}, {}
+    rd = str(obj.get("date") or "")
+    if len(rd) == 8 and rd.isdigit() and rd != date_yyyymmdd:
+        log(f"  TPEx 行情: 回傳日期 {rd} 不是 {date_yyyymmdd}, 不採用")
+        return {}, {}, "none"
+    for tb in (obj.get("tables") or [])[:1]:
+        f = [str(x).strip() for x in (tb.get("fields") or [])]     # 有些表的欄名前後帶空白 (例: "收盤 ")
+        if "代號" in f and "名稱" in f:
+            si, ni = f.index("代號"), f.index("名稱")
+            for row in tb.get("data", []):
+                names.setdefault(_norm_name(row[ni]), str(row[si]).strip())
+        need = ("代號", "開盤", "最高", "最低", "收盤", "成交股數")
+        if not all(k in f for k in need):
+            continue
+        idx = {k: f.index(k) for k in need}
+        for row in tb.get("data", []):
+            sid = str(row[idx["代號"]]).strip()
+            o, h, l, c = (_num_price(row[idx["開盤"]]), _num_price(row[idx["最高"]]),
+                          _num_price(row[idx["最低"]]), _num_price(row[idx["收盤"]]))
+            if c is not None and sid not in out:
+                out[sid] = [o, h, l, c, num(row[idx["成交股數"]])]
+    return out, names, ("ok" if out else "none")
+
+
+def merge_quotes(tw, tp):
+    """上市 + 上櫃 合併 (同代號以上市為準, 與舊版相同)。tw / tp = fetch_*_quotes 的回傳值。"""
+    out = dict(tw[0])
+    for sid, bar in tp[0].items():
+        if sid not in out:
+            out[sid] = bar
     return out
 
 
-def fetch_name_sid_map(date_yyyymmdd):
+def fetch_quotes(date_yyyymmdd):
+    """上市與上櫃同時抓。回傳 (行情 {證券代號: [開,高,低,收,成交股數]}, {"上市": 狀態, "上櫃": 狀態})。"""
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f1 = ex.submit(fetch_twse_quotes, date_yyyymmdd)
+        f2 = ex.submit(fetch_tpex_quotes, date_yyyymmdd)
+        tw, tp = f1.result(), f2.result()
+    return merge_quotes(tw, tp), {"上市": tw[2], "上櫃": tp[2]}
+
+
+def fetch_kline_maps(date_yyyymmdd):
+    """個股現貨日K: 上市 (TWSE MI_INDEX) + 上櫃 (TPEx dailyQuotes) 合併。
+       回傳 {證券代號: [開, 高, 低, 收, 成交股數]}; 非交易日/來源無資料時回傳空 dict。
+       ⚠ 只回行情、不回狀態 — 其中一邊連不上時拿到的是「半套」。會寫進歷史的程式請改用
+         fetch_quotes(), 確認兩邊都 ok 才寫。"""
+    return fetch_quotes(date_yyyymmdd)[0]
+
+
+def fetch_name_sid_map(date_yyyymmdd, tw=None, tp=None):
     """當日「證券名稱 → 證券代號」對照 (上市 TWSE + 上櫃 TPEx)。
-    用途:新掛牌股期只在大額 CSV 有「商品代號+名稱」、沒有證券代號;
-         期交所 stockLists 頁又常漏列新標的 (2026/07 旺矽、貿聯…皆如此),
-         故改用當日現貨行情的名稱反查代號, 自動補上 sid (含既有漏補的檔)。
+    用途:新掛牌股期只在大額 CSV 有「商品代號+名稱」、沒有證券代號,
+         故用當日現貨行情的名稱反查代號, 自動補上 sid (含既有漏補的檔)。
     回傳 {正規化名稱: 代號};任一步失敗都不影響主流程 (回什麼算什麼)。
     名稱正規化(_norm_name):去空白 + 破折號統一為半形 '-',
-    因 KY 股在期貨/現貨兩邊可能用全形'－'或半形'-',不統一會對不上。"""
+    因 KY 股在期貨/現貨兩邊可能用全形'－'或半形'-',不統一會對不上。
+    tw / tp: 已經抓好的行情 (fetch_*_quotes 的回傳值) — 有給就不再連線。"""
     m = {}
     try:
-        txt = http_get(TWSE_MI, {"response": "json", "date": date_yyyymmdd, "type": "ALLBUT0999"},
-                       headers={"User-Agent": BROWSER_UA,
-                                "Referer": "https://www.twse.com.tw/zh/trading/historical/mi-index.html",
-                                "Accept": "application/json, text/javascript, */*; q=0.01",
-                                "X-Requested-With": "XMLHttpRequest"})
-        obj = json.loads(txt)
-        for tb in obj.get("tables", []):
-            f = tb.get("fields") or []
-            if "證券代號" in f and "證券名稱" in f:
-                si, ni = f.index("證券代號"), f.index("證券名稱")
-                for row in tb.get("data", []):
-                    m[_norm_name(row[ni])] = str(row[si]).strip()
+        m.update((tw or fetch_twse_quotes(date_yyyymmdd))[1])
     except Exception as e:
         log(f"  名稱對照(TWSE)錯誤: {e}")
     try:
-        roc = f"{int(date_yyyymmdd[:4])-1911}/{date_yyyymmdd[4:6]}/{date_yyyymmdd[6:]}"
-        txt = http_get(TPEX_DQ, {"date": roc, "response": "json"},
-                       headers={"User-Agent": BROWSER_UA,
-                                "Referer": "https://www.tpex.org.tw/zh-tw/mainboard/trading/info/pricing.html",
-                                "Accept": "application/json"})
-        obj = json.loads(txt)
-        for tb in (obj.get("tables") or [])[:1]:
-            f = tb.get("fields") or []
-            if "代號" in f and "名稱" in f:
-                si, ni = f.index("代號"), f.index("名稱")
-                for row in tb.get("data", []):
-                    m.setdefault(_norm_name(row[ni]), str(row[si]).strip())
+        for k, v in (tp or fetch_tpex_quotes(date_yyyymmdd))[1].items():
+            m.setdefault(k, v)
     except Exception as e:
         log(f"  名稱對照(TPEx)錯誤: {e}")
     return m
@@ -556,11 +690,12 @@ def resolve_sid(short, name2sid, stock_map):
     return ""
 
 
-def append_kline(sid, date_slash, ohlcv):
-    path = os.path.join(KLINE, f"{sid}.json")
-    doc = load_json(path, {"sid": sid, "records": {}})
-    doc["records"][date_slash] = ohlcv
-    save_json(path, doc)
+def append_kline(sid, date_slash, ohlcv, book=None):
+    """現股日K 一筆。book 的用法見 append_fkline。"""
+    b = book or datastore.Book()
+    b.put("kline", date_slash, sid, ohlcv)
+    if book is None:
+        b.flush()
 
 
 def parse_twse_spot(date_yyyymmdd):
@@ -571,15 +706,16 @@ def parse_twse_spot(date_yyyymmdd):
            "Accept": "application/json, text/javascript, */*; q=0.01",
            "X-Requested-With": "XMLHttpRequest"}
     obj = None
-    for i in range(3):
+    # 連線層面的暫時性錯誤由 net 重試; 這裡只處理「回來的不是 JSON」(防火牆的擋駕頁)。
+    # stat != OK = 還沒公布, 再問也一樣 → 不重試 (舊版會白等 15 秒), 交給之後的補位班次。
+    for i in range(2):
         try:
-            txt = http_get(TWSE_BFI, {"response": "json", "dayDate": date_yyyymmdd, "date": date_yyyymmdd, "type": "day"}, headers=hdr)
+            txt = http_get(TWSE_BFI, {"response": "json", "dayDate": date_yyyymmdd, "date": date_yyyymmdd, "type": "day"},
+                           headers=hdr, timeout=30, fresh=(i > 0), label="BFI82U 三大法人")
             obj = json.loads(txt)
-            if obj.get("stat") == "OK":
-                break
+            break
         except Exception as e:
-            log(f"  TWSE 第 {i+1}/3 次失敗: {e}")
-        time.sleep(5)
+            log(f"  TWSE 第 {i+1}/2 次失敗: {e}")
     if not obj or obj.get("stat") != "OK":
         return None, (obj or {}).get("date", "")
     # 確認回傳日期
@@ -662,17 +798,44 @@ def parse_large_fut(rows, want_name=None, want_codes=None):
     return groups
 
 
+NON_STOCK_2CHAR = {"TX", "TE", "TF"}
+
+def is_stock_fut(code, name):
+    """大額交易人期貨表裡的這個契約是不是「個股 / ETF 期貨」。
+    規則: 商品代碼恰為 2 碼; 例外排除 (1) 指數期貨 TX/TE/TF (其名稱亦帶括號合計公式, 雙重保險)
+                                      (2) 3 碼代碼 = 指數/匯率/商品期貨 (TXF、GDF、BRF、XIF …)
+    是 → 寫進個股期貨部位 (cat6); 不是 → 寫進指數期貨大額 (cat5b)。兩邊用同一個函式, 一定互為補集。"""
+    return len(code) == 2 and code not in NON_STOCK_2CHAR and "(" not in (name or "")
+
+
 # ----------------------------------------------------------------------------- storage
 def load_json(path, default):
-    if os.path.exists(path):
+    # sparse checkout 下「有進版控但這次沒取出來」的檔, 先向 git 要 (datastore.ensure_file)。
+    # 少了這一步會把它當成不存在 → 回 default → 呼叫端寫回去 → 整個檔的歷史被洗掉。
+    if os.path.exists(path) or datastore.ensure_file(path):
         with open(path, encoding="utf-8") as f:
             return json.load(f)
     return default
 
+CHANGED = []        # 這次執行裡內容真的有變的檔 (save_json 登記); run() 開頭清空
+
 def save_json(path, obj):
+    """寫 JSON (indent=1, 與既有檔案格式相同)。回傳 True = 內容有變並已寫入; False = 與現有檔相同, 沒有動。
+    先寫暫存檔再改名: 行程被砍在一半也不會留下半個檔。"""
+    text = json.dumps(obj, ensure_ascii=False, indent=1)
+    try:
+        with open(path, encoding="utf-8") as f:
+            if f.read() == text:
+                return False
+    except (OSError, UnicodeDecodeError):
+        pass
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=1)
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    CHANGED.append(path)
+    return True
 
 def append_record(filename, meta, date_slash, record):
     path = os.path.join(DATA, filename)
@@ -681,14 +844,20 @@ def append_record(filename, meta, date_slash, record):
     doc["records"][date_slash] = record   # 以日期為鍵 append (覆蓋同日, 不動其它日)
     save_json(path, doc)
 
-def append_stock(code, name, sid, date_slash, rows):
-    path = os.path.join(STOCKS, f"{code}.json")
-    doc = load_json(path, {"code": code, "name": name, "sid": sid, "records": {}})
-    doc["name"] = name or doc.get("name", code)
-    if sid:
-        doc["sid"] = sid
-    doc["records"][date_slash] = rows
-    save_json(path, doc)
+def append_stock(code, name, sid, date_slash, rows, book=None):
+    """個股期貨大額交易人 一筆 (一天的 4 列)。名稱一律更新、證券代號有值才更新 (與舊版相同)。
+    book 的用法見 append_fkline。"""
+    b = book or datastore.Book()
+    old = datastore.meta("stocks").get(code)
+    if old is None:
+        fields = {"name": name or code, "sid": sid or ""}
+    else:
+        fields = {"name": name or old.get("name", code)}
+        if sid:
+            fields["sid"] = sid
+    b.put("stocks", date_slash, code, rows, **fields)
+    if book is None:
+        b.flush()
 
 
 INDEX_FUT = os.path.join(DATA, "large_fut_index")
@@ -707,8 +876,11 @@ def append_index_fut(date_slash, payload):
     doc = load_json(path, {"meta": {"title": "大額交易人指數期貨",
                                     "source": "台指期/電子/金融/非金電/中型100 等非個股契約 當月+所有契約"},
                            "records": {}})
+    earlier = [d for d in doc["records"] if d < date_slash]
+    prev_codes = set(doc["records"][max(earlier)]) if earlier else None
     doc["records"][date_slash] = payload
     save_json(path, doc)
+    return prev_codes        # 前一個交易日有哪些契約 (None = 今年還沒有更早的記錄); 判斷「初版」用
 
 
 # ----------------------------------------------------------------------------- trading-day
@@ -734,42 +906,113 @@ def is_trading_day(date_slash):
 
 
 # ----------------------------------------------------------------------------- main flow
+_poll = {"deadline": None, "waited": False}     # 本次執行「等期交所公布」的共同期限 / 是否真的等過
+
+
 def fetch_with_retry(key, date_slash, no_retry=False):
-    """抓取並驗證當日資料; 非當日則 30 分鐘重試。回傳 (rows | None)。"""
-    attempts = 1 if no_retry else MAX_RETRY
-    for i in range(attempts):
+    """抓取並驗證當日資料; 還沒公布就每 POLL_WAIT 秒再問一次, 直到本次執行的共同期限。
+    回傳 (rows | None)。no_retry=True 時只問一輪 (回補用)。"""
+    t0 = time.monotonic()
+    deadline = _poll["deadline"]
+    if deadline is None:
+        deadline = t0 + POLL_MAX
+    i = 0
+    while True:
+        i += 1
         try:
-            rows = fetch_taifex_csv(key, date_slash)
+            rows = fetch_taifex_csv(key, date_slash, fresh=(i > 1))
             if csv_date_ok(rows, date_slash):
-                log(f"  {key}: 已確認當日資料 ({len(rows)-1} 列)")
+                waited = f", 等了 {time.monotonic() - t0:.0f} 秒" if i > 1 else ""
+                log(f"  {key}: 已確認當日資料 ({len(rows)-1} 列{waited})")
                 return rows
-            log(f"  {key}: 資料尚非當日 (第 {i+1}/{attempts} 次)")
+            why = "資料尚非當日"
         except Exception as e:
-            log(f"  {key}: 抓取錯誤 {e} (第 {i+1}/{attempts} 次)")
-        if i < attempts - 1:
-            log(f"  等待 {RETRY_WAIT//60} 分鐘後重試…")
-            time.sleep(RETRY_WAIT)
-    return None
+            why = f"抓取錯誤 {e}"
+        left = deadline - time.monotonic()
+        if no_retry or left < POLL_WAIT:
+            log(f"  {key}: {why} (第 {i} 次), 本次不再等")
+            return None
+        if i == 1 or i % 4 == 0:
+            log(f"  {key}: {why} — 每 {POLL_WAIT} 秒再問一次, 最多再等 {left / 60:.0f} 分鐘")
+        _poll["waited"] = True
+        time.sleep(POLL_WAIT)
 
 
-def run(date_slash, no_retry=False, skip_kline=False):
-    """skip_kline: 部位回補時略過日K (日K有專屬回補工具, 併跑徒增 6 倍 IO 與請求)。"""
-    os.makedirs(STOCKS, exist_ok=True)
-    os.makedirs(KLINE, exist_ok=True)
+# 「初版」判定: 期交所大額交易人約 15:15 先出一版 (缺 ETF 期貨與 16:15 才收盤的指數商品, 共 20 多檔),
+# 16:16~17:21 之間才換成完整版 (2026/12/15~23 每天實測)。與前一交易日相比少了 PRELIM_MIN 檔以上、
+# 且現在還在當天的 PRELIM_UNTIL 之前 → 視為初版, 在狀態裡標 retry, 讓補位班次晚點再抓一次。
+# 誤判 (真的一天下市 5 檔以上) 的代價只是多抓幾次, 資料不會錯。
+PRELIM_MIN = 5
+PRELIM_UNTIL = (18, 30)
+
+LAST_RUN = {}       # 最近一次 run() 的結果 {"date", "wrote", "status"}; tools/daily.py 用它決定快報要不要寫入
+
+
+def _is_live(date_slash):
+    """date_slash 是「今天」而且還沒過定版時間。"""
+    now = now_taipei()
+    return date_slash == now.strftime("%Y/%m/%d") and (now.hour, now.minute) < PRELIM_UNTIL
+
+
+def _prev_index_codes(date_slash):
+    """去年最後一個交易日的指數契約清單 (今年第一個交易日判斷初版用)。"""
+    doc = load_json(os.path.join(INDEX_FUT, f"{int(date_slash[:4]) - 1}.json"), {})
+    ds = [d for d in doc.get("records", {}) if d < date_slash]
+    return set(doc["records"][max(ds)]) if ds else set()
+
+
+def run(date_slash, no_retry=False, skip_kline=False, force_day=False, keep_retry=False):
+    """skip_kline: 部位回補時略過日K (日K有專屬回補工具, 併跑徒增請求)。
+    force_day:  不檢查「是不是交易日」(週末 / holidays.txt)。只給 tools/repair.py 補早年的補行交易日 (補班週六) 用,
+                它只對「其他資料已證實有開盤」的日子這樣呼叫。每日排程與一般回補都不傳 → 行為不變。
+    keep_retry: no_retry=True 時也照樣留下 retry 標記。只給 tools/daily.py「回頭補前幾天」用:
+                過去的日子不必等期交所公布 (no_retry), 但這次若還是沒抓齊, 下一班要知道再試。"""
     yyyymmdd = date_slash.replace("/", "")
     status = {}
+    retry = []            # 這次沒抓齊、值得補位班次再抓的項目
     fk_codes = set()      # 當日實際有部位的股期代碼; 供「來源 7」股期日K退路使用
+    LAST_RUN.clear()
+    LAST_RUN.update(date=date_slash, wrote=False, status=status)
+    del CHANGED[:]
 
     trading, why = is_trading_day(date_slash)
-    if not trading:
+    if not trading and not force_day:
         log(f"{date_slash} 非交易日 ({why}), 結束。")
         return 0
 
+    datastore.ensure_migrated(log)      # 舊格式個股檔 → 一天一檔 (只有合併後第一次會真的搬)
     log(f"=== 開始抓取 {date_slash} ===")
     stock_map = load_json(os.path.join(DATA, "stock_map.json"), {})
+    book = datastore.Book()             # 個股三組資料先累積, 最後一次落地
+
+    # --- 所有來源同時送出; 下面照原本的順序取結果、處理 ---
+    _poll["deadline"] = time.monotonic() + (0 if no_retry else POLL_MAX)
+    _poll["waited"] = False
+    pf = net.Prefetch()
+    for key in ("callsAndPuts", "futContracts", "largeOpt", "largeFut"):
+        pf.start(key, fetch_with_retry, key, date_slash, no_retry)
+    pf.start("spot", parse_twse_spot, yyyymmdd)
+    if not skip_kline:
+        pf.start("twse_q", fetch_twse_quotes, yyyymmdd)
+        pf.start("tpex_q", fetch_tpex_quotes, yyyymmdd)
+        pf.start("fkline", fetch_fkline_day, date_slash, True)     # ← 這三項共用同一份
+        pf.start("txf", fetch_txf_day, date_slash)                 #    「全部契約」下載
+        pf.start("txk", fetch_txk_day, date_slash)                 #    (只連線一次)
+
+    def take(name, empty=lambda r: not r):
+        """取預抓結果。若開跑時期交所還沒公布 (代表其他來源可能也太早問) 而這項是空的, 現在再問一次。"""
+        try:
+            r = pf.get(name)
+            if not (_poll["waited"] and empty(r)):
+                return r
+        except Exception:
+            if not _poll["waited"]:
+                raise
+        log(f"  {name}: 開跑時尚無資料, 期交所公布後再抓一次")
+        return pf.redo(name)
 
     # --- 來源 1: callsAndPuts (cat1, cat2) ---
-    cp_rows = fetch_with_retry("callsAndPuts", date_slash, no_retry)
+    cp_rows = pf.get("callsAndPuts")
     if cp_rows:
         c1 = parse_options(cp_rows, "外資")
         c2 = parse_options(cp_rows, "自營商")
@@ -781,10 +1024,10 @@ def run(date_slash, no_retry=False, skip_kline=False):
         status["options_foreign"] = status["options_dealer"] = "資料未更新"
 
     # --- 來源 2: futContracts + TWSE (cat3) ---
-    fut_rows = fetch_with_retry("futContracts", date_slash, no_retry)
+    fut_rows = pf.get("futContracts")
     fut = parse_foreign_fut(fut_rows) if fut_rows else None
     try:
-        spot, _ = parse_twse_spot(yyyymmdd)
+        spot, _ = take("spot", empty=lambda r: r[0] is None)
     except Exception as e:
         log(f"  TWSE 抓取錯誤: {e}"); spot = None
     if spot is None:
@@ -802,7 +1045,7 @@ def run(date_slash, no_retry=False, skip_kline=False):
         status["foreign_fut_spot"] = "資料未更新"
 
     # --- 來源 3: largeTraderOpt (cat4) ---
-    lo_rows = fetch_with_retry("largeOpt", date_slash, no_retry)
+    lo_rows = pf.get("largeOpt")
     lo = parse_large_opt(lo_rows) if lo_rows else None
     if lo:
         append_record("large_opt.json", {"title": "大額交易人選擇權", "source": "臺指買權/臺指賣權"}, date_slash, lo)
@@ -810,8 +1053,14 @@ def run(date_slash, no_retry=False, skip_kline=False):
     else:
         status["large_opt"] = "資料未更新"
 
+    # 現股行情 (來源 5 用; 來源 4 補證券代號時也用同一份, 不另外連線)
+    tw = tp = None
+    if not skip_kline:
+        tw = take("twse_q", empty=lambda r: r[2] != "ok")
+        tp = take("tpex_q", empty=lambda r: r[2] != "ok")
+
     # --- 來源 4: largeTraderFut (cat5 + cat6) ---
-    lf_rows = fetch_with_retry("largeFut", date_slash, no_retry)
+    lf_rows = pf.get("largeFut")
     if lf_rows:
         # cat5: 臺股期貨 (大額交易人期貨檔以「商品代碼 TXF」為鍵, 與選擇權 TXO 對應; 名稱備援)
         txf = parse_large_fut(lf_rows, want_codes={"TXF", "TX"}) or parse_large_fut(lf_rows, want_name="臺股期貨")
@@ -822,19 +1071,15 @@ def run(date_slash, no_retry=False, skip_kline=False):
             status["large_fut_txf"] = "ok"
         else:
             status["large_fut_txf"] = "no-data"
-        # cat6: 個股期貨 — 自動辨識, 新掛牌契約 (含小型) 免維護即納入。
-        # 規則: 商品代碼恰為 2 碼者即個股/ETF期貨;
-        #   例外排除 (1) 指數期貨 TX/TE/TF (其名稱亦帶括號合計公式, 雙重保險)
-        #            (2) 3 碼代碼 = 指數/匯率/商品期貨 (TXF,GDF,BRF,XIF ...)
-        NON_STOCK_2CHAR = {"TX", "TE", "TF"}
+        # cat6: 個股期貨 — 自動辨識, 新掛牌契約 (含小型) 免維護即納入。判斷規則見 is_stock_fut()。
         stocks = parse_large_fut(lf_rows)
         n = 0
         new_codes = []
         map_dirty = False
-        _name2sid = None            # 當日名稱→代號對照 (只在有缺 sid 時才抓一次)
+        _name2sid = None            # 當日名稱→代號對照 (只在有缺 sid 時才建一次)
         for code, g in stocks.items():
             name = g["name"] or ""
-            if len(code) != 2 or code in NON_STOCK_2CHAR or "(" in name or "(" in name:
+            if not is_stock_fut(code, name):
                 continue
             info = stock_map.get(code)
             if info is None:
@@ -844,16 +1089,16 @@ def run(date_slash, no_retry=False, skip_kline=False):
                 new_codes.append(f"{code} {name}")
                 map_dirty = True
             # 補證券代號: 新掛牌 + 既有漏補的檔都會被治好 (見 fetch_name_sid_map 說明)。
-            # 名稱對照只在確實缺 sid 時才抓, 一天最多抓一次;正常日完全不觸發。
+            # 名稱對照只在確實缺 sid 時才建, 一天最多一次;正常日完全不觸發。
             if not info.get("sid"):
                 if _name2sid is None:
-                    _name2sid = fetch_name_sid_map(yyyymmdd)
+                    _name2sid = fetch_name_sid_map(yyyymmdd, tw, tp)
                 sid = resolve_sid(info["short"], _name2sid, stock_map)
                 if sid:
                     info["sid"] = sid
                     map_dirty = True
                     log(f"  補證券代號: {code} {info['short']} → {sid}")
-            append_stock(code, name or info.get("short", code), info.get("sid", ""), date_slash, g["rows"])
+            append_stock(code, name or info.get("short", code), info.get("sid", ""), date_slash, g["rows"], book)
             fk_codes.add(code)          # 當日實際有部位資料的股期 → 股期日K 退路只查這些
             n += 1
         if map_dirty:
@@ -871,34 +1116,59 @@ def run(date_slash, no_retry=False, skip_kline=False):
         #   寫入 data/large_fut_index/<年>.json, records[日期][商品代碼] = {name, rows}。
         #   註: 期交所本表自 2004/07/01 起提供; 早年只有 CPF/GBF/T5F/TE/TF/TX 六種。
         idx_rows = {}
+        idx_prev = None
         for code, g in stocks.items():
             name = g["name"] or ""
-            if len(code) == 2 and code not in NON_STOCK_2CHAR and "(" not in name:
-                continue                     # 個股/ETF 期貨 — 已由 cat6 寫入 data/stocks/
+            if is_stock_fut(code, name):
+                continue                     # 個股/ETF 期貨 — 已由 cat6 寫入
             idx_rows[code] = {"name": name, "rows": g["rows"]}
         if idx_rows:
-            append_index_fut(date_slash, idx_rows)
+            idx_prev = append_index_fut(date_slash, idx_rows)
             status["large_fut_index"] = f"ok ({len(idx_rows)} 契約)"
             log(f"  指數期貨大額: 寫入 {len(idx_rows)} 契約 ({'、'.join(sorted(idx_rows))})")
         else:
             status["large_fut_index"] = "no-data"
+
+        # 初版判定 (說明見 PRELIM_MIN): 與前一交易日相比少了一批 → 期交所還沒給完整版
+        if _is_live(date_slash) and not no_retry:
+            earlier = [d for d in datastore.dates("stocks") if d < date_slash]
+            prev_s = set(datastore.read_day("stocks", earlier[-1], raw=True) or {}) if earlier else set()
+            if idx_rows and idx_prev is None:
+                idx_prev = _prev_index_codes(date_slash)
+            gone_s = sorted(prev_s - fk_codes) if n else []
+            gone_i = sorted((idx_prev or set()) - set(idx_rows)) if idx_rows else []
+            if len(gone_s) + len(gone_i) >= PRELIM_MIN:
+                if gone_s:
+                    status["stocks"] += f" · 初版, 另 {len(gone_s)} 檔未更新"
+                if gone_i:
+                    status["large_fut_index"] += f" · 初版, 另 {len(gone_i)} 契約未更新"
+                retry.append("large_trader")
+                log(f"  ⚠ 期交所大額交易人為初版: 比前一交易日少 個股 {len(gone_s)} 檔"
+                    f"({','.join(gone_s[:8])}{'…' if len(gone_s) > 8 else ''})、"
+                    f"指數 {len(gone_i)} 契約({','.join(gone_i)}) → 補位班次會再抓")
     else:
         status["large_fut_txf"] = status["stocks"] = status["large_fut_index"] = "資料未更新"
+        retry.append("large_trader")
 
     # --- 來源 5: 個股現貨日K (上市 + 上櫃, 各一次呼叫涵蓋全市場) ---
-    kmap = {} if skip_kline else fetch_kline_maps(yyyymmdd)
+    kmap = {} if skip_kline else merge_quotes(tw, tp)
     if kmap:
         sids = sorted({v.get("sid") for v in stock_map.values() if v.get("sid")})
         kn = 0
         for sid in sids:
             if sid in kmap:
-                append_kline(sid, date_slash, kmap[sid]); kn += 1
-        status["kline"] = f"ok ({kn} 檔)"
-        log(f"  日K: 寫入 {kn} 檔")
+                append_kline(sid, date_slash, kmap[sid], book); kn += 1
+        # 上市 / 上櫃 有一邊沒拿到 → 明講缺哪邊, 並標 retry (舊版照樣寫 "ok", 破洞就這樣留下來)
+        lack = [nm for nm, r in (("上市", tw), ("上櫃", tp)) if r[2] != "ok"]
+        status["kline"] = f"ok ({kn} 檔)" + (f" · {'、'.join(lack)}未更新" if lack else "")
+        if lack:
+            retry.append("kline")
+        log(f"  日K: 寫入 {kn} 檔" + (f"  ⚠ {'、'.join(lack)}沒拿到 → 補位班次會再抓" if lack else ""))
     elif skip_kline:
         pass   # 部位回補模式: 不標註 kline 狀態
     else:
         status["kline"] = "資料未更新"
+        retry.append("kline")
 
     # --- 來源 7: 股票期貨近月日K (供個股頁K棒/規模計算) ---
     # 主路徑: 每日行情「契約=全部」單次 POST, 一次拿回全市場 (約 2,100 列)。
@@ -907,15 +1177,17 @@ def run(date_slash, no_retry=False, skip_kline=False):
     if not skip_kline:
         fk, src = {}, ""
         try:
-            fk = fetch_fkline_day(date_slash, diag=True)
+            fk = take("fkline")
             if fk:
                 src = "每日行情(全部)"
         except Exception as e:
             log(f"  股期日K: 每日行情(全部) 取得失敗 ({e})")
-        if not fk:
-            # 以當日大額交易人資料實際出現的股期代碼為準 (新掛牌也涵蓋)
-            codes = sorted(fk_codes) if fk_codes else sorted(stock_map.keys())
-            log(f"  股期日K: 主路徑無當日資料 → 改用 futDataDown 逐檔查詢 ({len(codes)} 檔, 約需數分鐘)…")
+        if not fk and fk_codes:
+            # 以當日大額交易人資料實際出現的股期代碼為準 (新掛牌也涵蓋)。
+            # 大額交易人本身都還沒有當日資料時 (fk_codes 空) 不走退路 — 多半是期交所整個還沒公布,
+            # 逐檔去問 400 多次也是空的 (舊版會這樣白問好幾分鐘)。
+            codes = sorted(fk_codes)
+            log(f"  股期日K: 主路徑無當日資料 → 改用 futDataDown 逐檔查詢 ({len(codes)} 檔, 約 1~2 分鐘)…")
             try:
                 fk = fetch_fkline_by_code(date_slash, codes)
                 if fk:
@@ -930,14 +1202,16 @@ def run(date_slash, no_retry=False, skip_kline=False):
             if drop:
                 log(f"  股期日K: 濾除非個股契約 {len(drop)} 檔 ({','.join(sorted(drop)[:6])}…)")
         for code, ohlc in fk.items():
-            append_fkline(code, date_slash, ohlc)
+            append_fkline(code, date_slash, ohlc, book)
         status["fkline"] = f"ok ({len(fk)} 檔 · {src})" if fk else "資料未更新"
+        if not fk:
+            retry.append("fkline")
         log(f"  股期日K: 寫入 {len(fk)} 檔" + (f" (來源 {src})" if src else " ← 兩種來源都沒拿到"))
 
     # --- 來源 6: 台指期近月收盤 (供外資/自營選擇權歷史趨勢疊圖) ---
     if not skip_kline:
         try:
-            tx = fetch_txf_range(date_slash, date_slash)
+            tx = take("txf", empty=lambda x: not x.get(date_slash))
             if tx.get(date_slash):
                 tpath = os.path.join(DATA, "txf.json")
                 tdoc = load_json(tpath, {"meta": {"source": "TAIFEX futDataDown · TX 近月月契約一般時段收盤"}, "records": {}})
@@ -950,23 +1224,18 @@ def run(date_slash, no_retry=False, skip_kline=False):
         except Exception as e:
             status["txf"] = f"error"
             log(f"  台指期收盤失敗: {e}")
+        if status["txf"] != "ok":
+            retry.append("txf")
 
     # --- 來源 8: 指數期貨近月日K, 含夜盤 (供回測用) ---
     # 與來源 6 的差別: 來源 6 只存日盤結算價一個數字, 供選擇權趨勢圖疊線;
     # 這裡存開高低收量, 而且日盤與夜盤分開。夜盤的日期歸屬見 fetch_txk_range 的說明。
     if not skip_kline:
-        got, miss = {}, []
-        for cid in TXK_PRODUCTS:
-            try:
-                r = fetch_txk_range(cid, date_slash, date_slash).get(date_slash)
-                if r:
-                    got[cid] = r
-                else:
-                    miss.append(cid)
-            except Exception as e:
-                miss.append(cid)
-                log(f"  指數日K {cid} 失敗: {e}")
-            time.sleep(0.3)
+        try:
+            got, miss = take("txk", empty=lambda x: not x[0])
+        except Exception as e:
+            got, miss = {}, list(TXK_PRODUCTS)
+            log(f"  指數期貨日K 失敗: {e}")
         if got:
             append_txk(date_slash, got)
             n_night = sum(1 for v in got.values() if v.get("night"))
@@ -974,6 +1243,8 @@ def run(date_slash, no_retry=False, skip_kline=False):
             log(f"  指數期貨日K: {'、'.join(got)}" + (f"  (無資料: {'、'.join(miss)})" if miss else ""))
         else:
             status["txk"] = "no-data"
+            retry.append("txk")
+    pf.close()
 
     # --- 臨時休市保護 (颱風假等「平日但全市場無資料」的情況) ---
     # 所有來源皆無當日資料時, 不把該日寫進索引, 避免個股清單/最新日期被清空。
@@ -982,14 +1253,63 @@ def run(date_slash, no_retry=False, skip_kline=False):
         log(f"=== {date_slash} 全部來源皆無當日資料 (可能臨時休市, 如颱風假), 不更新索引 ===")
         return 0
 
+    n_days = book.flush()               # 個股三組資料落地 (每組一個日檔); 內容沒變的不會重寫
+    LAST_RUN["wrote"] = True
+    # retry: 給 tools/status.py 看的「這一天還有東西沒抓齊」清單 — 補位班次看到就會再跑一次。
+    # 只在例行抓當天、或每日排程回頭補前幾天 (keep_retry) 時標; 一般回補舊日期不標。
+    if retry and (keep_retry or not no_retry):
+        status["retry"] = ",".join(retry)
+
     # --- 更新 index.json (供前端讀取) ---
-    update_index(date_slash, status, stock_map)
-    log(f"=== 完成 {date_slash} ===  {status}")
+    changed = bool(n_days) or bool(CHANGED)
+    changed = update_index(date_slash, status, stock_map, changed=changed) or changed
+    LAST_RUN["changed"] = changed
+    log(f"=== 完成 {date_slash} ===  {status}" + ("" if changed else "  (內容與上一次相同, 沒有任何檔案變動)"))
     return 0
 
 
-def _rank_row(doc, latest, stock_map):
-    """單一個股期貨的排行原始資料 (口數與前一日口數, 以及現股收盤價/每口股數)。"""
+# ----------------------------------------------------------------------------- 排行 (rank.json)
+def _last_two(recs_map, latest):
+    """(latest 當日收盤, 更早最近一筆有效收盤)"""
+    p = pp = None
+    k = recs_map.get(latest)
+    if k and k[3] is not None:
+        p = k[3]
+    for d in sorted((d for d in recs_map if d < latest), reverse=True):
+        kk = recs_map.get(d)
+        if kk and kk[3] is not None:
+            pp = kk[3]; break
+    return p, pp
+
+
+def _last_closes(recs_map, latest, n=30):
+    # 近 n 個交易日收盤 (由舊到新, 供篩選器「近X日漲跌」用)
+    ds = sorted(d for d in recs_map if d <= latest)
+    out = [recs_map[d][3] for d in ds[-n:] if recs_map[d] and recs_map[d][3] is not None]
+    return out
+
+
+def _spot_turnover(recs_map, latest, n=5):
+    """現貨成交金額 (元): 近 n 個交易日的 成交量(股)×收盤價 平均。
+    kline 每列 = [開,高,低,收,成交量(股)]。用均值而非當日: 單日易被法說會/除權息/
+    突發事件放大或縮小, 均值較能代表常態承接能力 (股期規模是存量, 分母用流量均值較對稱)。"""
+    ds = sorted(d for d in recs_map if d <= latest)
+    vals = []
+    for d in reversed(ds):
+        r = recs_map.get(d)
+        if r and len(r) >= 5 and r[3] and r[4]:
+            vals.append(r[3] * r[4])
+            if len(vals) >= n:
+                break
+    return round(sum(vals) / len(vals)) if vals else None
+
+
+def _rank_row(doc, latest, stock_map, spot=None, fk=None):
+    """單一個股期貨的排行原始資料 (口數與前一日口數, 以及現股收盤價/每口股數)。
+
+    doc  = {"code","name","sid","records":{日期: 4 列}} — 至少要有 latest 與它之前最近的一天
+    spot = 現股日K {日期: [開,高,低,收,量]}; fk = 股期日K。只需要 latest 往回約 30 筆
+           (_rank_all 會剛好準備這麼多); 不給就自己去讀該檔全史 (單檔查詢用, 慢)。"""
     recs = doc.get("records", {})
     rec = recs.get(latest) or []
     pdates = [x for x in recs if x < latest]
@@ -1014,50 +1334,22 @@ def _rank_row(doc, latest, stock_map):
     mini = str(name).startswith("小型")
     sid = doc.get("sid") or info.get("sid", "")
 
-    def last_two(recs_map):
-        p = pp = None
-        k = recs_map.get(latest)
-        if k and k[3] is not None:
-            p = k[3]
-        for d in sorted((d for d in recs_map if d < latest), reverse=True):
-            kk = recs_map.get(d)
-            if kk and kk[3] is not None:
-                pp = kk[3]; break
-        return p, pp
-
-    def last_closes(recs_map, n=30):
-        # 近 n 個交易日收盤 (由舊到新, 供篩選器「近X日漲跌」用)
-        ds = sorted(d for d in recs_map if d <= latest)
-        out = [recs_map[d][3] for d in ds[-n:] if recs_map[d] and recs_map[d][3] is not None]
-        return out
-
-    def spot_turnover(recs_map, n=5):
-        """現貨成交金額 (元): 近 n 個交易日的 成交量(股)×收盤價 平均。
-        kline 每列 = [開,高,低,收,成交量(股)]。用均值而非當日: 單日易被法說會/除權息/
-        突發事件放大或縮小, 均值較能代表常態承接能力 (股期規模是存量, 分母用流量均值較對稱)。"""
-        ds = sorted(d for d in recs_map if d <= latest)
-        vals = []
-        for d in reversed(ds):
-            r = recs_map.get(d)
-            if r and len(r) >= 5 and r[3] and r[4]:
-                vals.append(r[3] * r[4])
-                if len(vals) >= n:
-                    break
-        return round(sum(vals) / len(vals)) if vals else None
+    if spot is None:
+        spot = ((datastore.doc("kline", sid) or {}).get("records", {})) if sid else {}
+    if fk is None:
+        fk = (datastore.doc("fkline", code) or {}).get("records", {})
 
     price = price_prev = None
-    spot = load_json(os.path.join(KLINE, f"{sid}.json"), {}).get("records", {}) if sid else {}
     if spot:
-        price, price_prev = last_two(spot)
+        price, price_prev = _last_two(spot, latest)
     # 股期近月價 (期交所行情) — 優先供規模/金額/漲跌幅使用, 缺漏退回現股價
     fprice = fprice_prev = None
-    fk = load_json(os.path.join(FKLINE, f"{code}.json"), {}).get("records", {})
     if fk:
-        fprice, fprice_prev = last_two(fk)
+        fprice, fprice_prev = _last_two(fk, latest)
     # phist: 近日收盤序列 (現股, 全史完整; 缺漏退回股期) — 篩選器判斷近X日漲跌
-    phist = last_closes(spot) or last_closes(fk)
+    phist = _last_closes(spot, latest) or _last_closes(fk, latest)
     # samt5: 現貨近五日均成交金額 (元) — 策略頁篩選器「股期規模 ÷ 現貨成交金額」的分母
-    samt5 = spot_turnover(spot) if spot else None
+    samt5 = _spot_turnover(spot, latest) if spot else None
     return {"code": code, "name": name, "sid": sid, "mini": mini,
             "shares": 100 if mini else 2000, "price": price, "price_prev": price_prev,
             "fprice": fprice, "fprice_prev": fprice_prev, "prev_date": prev,
@@ -1079,26 +1371,90 @@ def _rank_row(doc, latest, stock_map):
             "phist": phist, "samt5": samt5}
 
 
-def update_index(date_slash, status, stock_map=None):
+RANK_HIST = 30      # phist 要的收盤筆數
+RANK_TURN = 5       # samt5 要的有效成交金額筆數
+
+
+def _rank_all(latest, stock_map):
+    """某一天 (通常是最新交易日) 的個股清單與排行原始資料。回傳 (stocks, rank_rows)。
+
+    舊版把 388 個部位檔 + 每檔對應的現股/股期日K 全史檔整個讀進來 (約 3.9 秒, 而且 checkout 得帶 520 MB)。
+    其實每檔只需要: 當日與前一筆部位、現股最近 30 筆、股期最近 1~2 筆 —
+    用 datastore.tail() 由 latest 往回讀日檔, 讀到每檔都「夠了」就停 (通常 30 個日檔, 約 0.1 秒)。
+    結果與舊版逐欄位相同 (tests: 全史每 5 個交易日抽驗)。"""
+    today = datastore.read_day("stocks", latest)
+    if not today:
+        return [], []
+    meta = datastore.meta("stocks")
+    codes = sorted(today, key=lambda c: c + ".json")          # 與舊版「依檔名排序」同序
+    prevs = datastore.tail("stocks", codes, lambda c, recs: True, before=latest)
+    docs = {}
+    for c in codes:
+        e = meta.get(c) or {}
+        recs = {latest: today[c]}
+        if prevs.get(c):
+            d, rows = prevs[c][0]
+            recs[d] = rows
+        docs[c] = {"code": c, "name": e.get("name", c), "sid": e.get("sid", ""), "records": recs}
+    sid_of = {c: (docs[c]["sid"] or (stock_map.get(c) or {}).get("sid", "")) for c in codes}
+
+    def valid(r):
+        return bool(r) and r[3] is not None
+
+    # 現股: 30 筆 (phist) + 5 筆有效成交金額 (samt5) + 1 筆 latest 之前的有效收盤 (price_prev)
+    st = {}
+    def enough_spot(sid, recs):
+        d, r = recs[-1]
+        s = st.setdefault(sid, [0, 0, False])
+        s[0] += 1
+        if r and len(r) >= 5 and r[3] and r[4]:
+            s[1] += 1
+        if d < latest and valid(r):
+            s[2] = True
+        return s[0] >= RANK_HIST and s[1] >= RANK_TURN and s[2]
+    sids = sorted({s for s in sid_of.values() if s})
+    spots = {s: dict(v) for s, v in datastore.tail("kline", sids, enough_spot, upto=latest).items()}
+
+    # 股期: latest 之前的一筆有效收盤 (fprice_prev); 現股沒有可用收盤的檔還要 30 筆 (phist 退路)
+    need_hist = {c for c in codes if not _last_closes(spots.get(sid_of[c]) or {}, latest)}
+    sf = {}
+    def enough_fk(code, recs):
+        d, r = recs[-1]
+        s = sf.setdefault(code, [0, False])
+        s[0] += 1
+        if d < latest and valid(r):
+            s[1] = True
+        return s[1] and (code not in need_hist or s[0] >= RANK_HIST)
+    fks = {c: dict(v) for c, v in datastore.tail("fkline", codes, enough_fk, upto=latest).items()}
+
+    stocks, rows = [], []
+    for c in codes:
+        d = docs[c]
+        stocks.append({"code": d["code"], "name": d["name"], "sid": d["sid"]})
+        rows.append(_rank_row(d, latest, stock_map, spots.get(sid_of[c]) or {}, fks.get(c) or {}))
+    return stocks, rows
+
+
+def update_index(date_slash, status, stock_map=None, changed=True):
+    """更新 index.json 與 rank.json。回傳 True = 有檔案內容變動。
+
+    changed: 這次執行有沒有任何資料檔變動。False 而且索引/排行算出來也與現有的相同時,
+             「更新時間」維持原值 — 同一份資料重抓一遍 (補位班次、備援班次) 就不會只因為時間戳
+             而多一個 commit、多部署一次網站。"""
     idx_path = os.path.join(DATA, "index.json")
     idx = load_json(idx_path, {"dates": [], "status_log": {}})
+    before = json.dumps({k: v for k, v in idx.items() if k != "updated_at"}, ensure_ascii=False, sort_keys=True)
+    stamp_old = idx.get("updated_at")
     dates = set(idx.get("dates", []))
     dates.add(date_slash)
     idx["dates"] = sorted(dates, reverse=True)
     idx["latest_date"] = latest = idx["dates"][0]
     # 蒐集所有個股 (一律以「最新交易日」為準)。
-    # 效能: 只有「寫入的正是最新交易日」才重掃全部個股檔; 回補舊日期時沿用既有清單,
-    #        避免每個回補日都重讀 500+ 檔案 (實測可將回補速度提升一倍以上)。
+    # 只有「寫入的正是最新交易日」才重建; 回補舊日期時沿用既有清單。
     stocks = idx.get("stocks", [])
     rank_rows = []
-    if date_slash == latest and os.path.isdir(STOCKS):
-        stocks = []
-        for fn in sorted(os.listdir(STOCKS)):
-            if fn.endswith(".json"):
-                d = load_json(os.path.join(STOCKS, fn), {})
-                if latest in d.get("records", {}):
-                    stocks.append({"code": d.get("code"), "name": d.get("name"), "sid": d.get("sid", "")})
-                    rank_rows.append(_rank_row(d, latest, stock_map or {}))
+    if date_slash == latest:
+        stocks, rank_rows = _rank_all(latest, stock_map or {})
     idx["updated_at"] = now_taipei().isoformat(timespec="seconds") + "+08:00"
     if stocks or not idx.get("stocks"):
         idx["stocks"] = stocks   # 保險: 重建結果為空時保留既有清單, 避免臨時休市把個股列表清空
@@ -1112,30 +1468,44 @@ def update_index(date_slash, status, stock_map=None):
         {"id": "rank",            "title": "股期增減排行",      "file": "rank.json"},
     ]
     idx.setdefault("status_log", {})[date_slash] = status
-    save_json(idx_path, idx)
     # 排行資料只在「寫入的正是最新交易日」時重建 (回補舊日期不會動到)
     if date_slash == latest and rank_rows:
-        save_json(os.path.join(DATA, "rank.json"), {"date": latest, "rows": rank_rows})
+        if save_json(os.path.join(DATA, "rank.json"), {"date": latest, "rows": rank_rows}):
+            changed = True
         log(f"  排行資料: {len(rank_rows)} 檔")
+    after = json.dumps({k: v for k, v in idx.items() if k != "updated_at"}, ensure_ascii=False, sort_keys=True)
+    if not changed and after == before and stamp_old:
+        idx["updated_at"] = stamp_old            # 什麼都沒變 → 更新時間不動
+    else:
+        changed = True
+    save_json(idx_path, idx)
+    return changed
+
+
+def target_date(arg=None, quiet=False):
+    """這次要抓哪一天。有指定就用指定的; 否則今天 —
+    但排程若被 GitHub 延遲跨過午夜才觸發, 「今天」盤後資料根本尚未公布:
+    台北時間凌晨~14:00 執行且未指定日期時, 改抓前一個平日。
+    注意: 一律以 UTC+8 明確計算, runner 的 TZ 環境變數不可信。
+    (tools/status.py 與 tools/daily.py 都用這一個函式, 三處的目標日期不會各算各的。)"""
+    if arg:
+        return arg
+    now = now_taipei()
+    d = now.date()
+    if now.hour < 14:
+        d -= datetime.timedelta(days=1)
+        while d.weekday() >= 5:
+            d -= datetime.timedelta(days=1)
+        if not quiet:
+            log(f"排程於台北 {now:%H:%M} 觸發 (盤後資料未公布), 改抓前一平日 {d:%Y/%m/%d}")
+    return d.strftime("%Y/%m/%d")
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", help="YYYY/MM/DD, 預設今天")
-    ap.add_argument("--no-retry", action="store_true", help="不等 30 分鐘重試 (測試用)")
+    ap.add_argument("--no-retry", action="store_true", help="期交所還沒公布時不等 (測試/回補用)")
     a = ap.parse_args()
-    if a.date:
-        date_slash = a.date
-    else:
-        # 排程若被 GitHub 延遲跨過午夜才觸發, 「今天」盤後資料根本尚未公布 —
-        # 台北時間凌晨~14:00 執行且未指定日期時, 改抓前一個平日。
-        # 注意: 一律以 UTC+8 明確計算, runner 的 TZ 環境變數不可信。
-        now = now_taipei()
-        d = now.date()
-        if now.hour < 14:
-            d -= datetime.timedelta(days=1)
-            while d.weekday() >= 5:
-                d -= datetime.timedelta(days=1)
-            log(f"排程於台北 {now:%H:%M} 觸發 (盤後資料未公布), 改抓前一平日 {d:%Y/%m/%d}")
-        date_slash = d.strftime("%Y/%m/%d")
-    sys.exit(run(date_slash, no_retry=a.no_retry))
+    rc = run(target_date(a.date), no_retry=a.no_retry)
+    print(net.summary(), flush=True)
+    sys.exit(rc)

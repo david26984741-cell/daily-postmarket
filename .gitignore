@@ -5,3 +5,15 @@ __pycache__/
 .shots/
 # 專案指南必須進版控 (蓋過全域 gitignore 的排除)
 !CLAUDE.md
+
+# 產圖 / 建站用的虛擬環境與建站輸出 (workflow 產生, 不進版控)
+.venv/
+.venv.tmp/
+_site/
+# 2026/12 起個股資料改存 data/days/ (一天一檔)。以下是「每檔一個全史檔」的舊格式:
+# 網站要用的由 tools/build_site.py 在部署時現做, 不進版控 —— 萬一本機又產生了 (舊腳本、
+# datastore.py export 到 data/ 底下) 也不會被 commit 回來。搬遷前它們仍是已追蹤的檔, 不受這幾行影響。
+/data/stocks/
+/data/kline/
+/data/fkline/
+/data/strategy610.json

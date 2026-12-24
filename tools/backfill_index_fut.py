@@ -28,6 +28,7 @@
 import os, sys, time, argparse, datetime, importlib.util
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, BASE)      # scrape.py 會 import 同目錄的 net / datastore
 _spec = importlib.util.spec_from_file_location("scrape", os.path.join(BASE, "scrape.py"))
 scrape = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(scrape)

@@ -6,10 +6,13 @@
 (正式 scrape.py 在 GitHub Actions 上會以完整 CSV 自動填入)。
 之後每日資料一律由 scrape.py 自動 append。
 """
-import os, json, datetime
+import os, sys, json, datetime
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(BASE, "data")
+# 防呆: 這支會把各分類的資料檔「整個覆寫成只剩 2026/06/23 一天」。資料庫已經存在就不准跑。
+if os.path.exists(os.path.join(DATA, "index.json")):
+    sys.exit("data/index.json 已存在 — 這是 2026/06/23 建站用的一次性種子腳本, 再跑會把歷史資料洗掉, 已中止。")
 STOCKS = os.path.join(DATA, "stocks")
 D = "2026/06/23"
 os.makedirs(STOCKS, exist_ok=True)

@@ -1,16 +1,34 @@
 name: 網站部署
 
-# 把網站 (HTML/CSS/JS + data/) 部署到 GitHub Pages。2026/11/24 從 daily.yml 拆出來:
-#   ① daily.yml 資料 commit 完 → 本 workflow 與 report.yml (寄信) 同時起跑, 寄信不必再等部署。
-#   ② 手動 Run workflow → 立即部署目前的 main (只改前端時用這個, 不必再借 kline.yml)。
-# 防空轉:main 的 commit 沒變就不重新部署 (補位班次資料已齊全時 daily.yml 不會有新 commit)。
-# 手動觸發一律部署。
+# 把網站部署到 GitHub Pages —— 全站唯一會部署的 workflow。
+#   ① 任何會寫資料的 workflow (每日抓取、各種回補、籌碼研究) 跑完 → 自動部署一次。
+#   ② 手動 Run workflow → 立即部署目前的 main (只改前端時用這個)。
+# 防空轉:main 的 commit 沒變就不重新部署 (補位班次資料沒變時不會有新 commit)。手動觸發一律部署。
+#
+# 網站內容由 tools/build_site.py 組出來 (2026/12 起):
+#   · repo 裡的個股資料是「一天一檔」(data/days/), 網頁要的「一個代號一個檔」在這裡還原, 不進版控。
+#   · 策略追蹤 data/strategy610.json 也在這裡產生 (需要 pandas / numpy → 用快取的 venv)。
+#   · 新增 HTML 頁面不必再改任何 workflow: build_site.py 會自動帶上 repo 根目錄所有 *.html。
 
 on:
   workflow_run:
-    workflows: ["每日盤後資料抓取與部署"]
+    # ⚠ 這裡列的是各 workflow 的「名稱」(name:), 改名要一起改。
+    workflows:
+      - 每日盤後資料抓取與部署
+      - 回補歷史資料
+      - 回補日K股價
+      - 回補股期日K
+      - 回補股期成交量
+      - 回補台指期收盤
+      - 籌碼研究分析
+      - 資料修補
     types: [completed]
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "測試用: 只組出網站內容並做檢查, 不部署 (yes/no)。可在別的分支上跑"
+        required: false
+        default: "no"
 
 permissions:
   contents: read
@@ -18,7 +36,8 @@ permissions:
   id-token: write   # 部署身分驗證
 
 concurrency:
-  group: daily-postmarket-deploy
+  # dry_run 不部署 → 自己排一隊, 不影響正式部署
+  group: ${{ github.event.inputs.dry_run == 'yes' && 'daily-postmarket-deploy-dryrun' || 'daily-postmarket-deploy' }}
   cancel-in-progress: false
 
 jobs:
@@ -31,16 +50,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 50
     environment:
-      name: github-pages
+      # dry_run 不部署 → 不掛 github-pages 環境 (那個環境只准 main 部署, 測試分支掛了會被擋下來)。
+      # 寫法注意: 「條件 && 值 || 另一個值」當中間那個值是空字串時會失效, 所以空字串要放在最後面。
+      name: ${{ github.event.inputs.dry_run != 'yes' && 'github-pages' || '' }}
       url: ${{ steps.deployment3.outputs.page_url || steps.deployment2.outputs.page_url || steps.deployment.outputs.page_url }}
     steps:
-      # 先問遠端 main 現在是哪個 commit (不必 checkout 600MB 就能判斷要不要部署)
+      # 先問遠端 main 現在是哪個 commit (不必 checkout 就能判斷要不要部署)
       - name: 讀取 main 最新 commit
         id: head
         run: |
           SHA=$(git ls-remote "https://github.com/${{ github.repository }}" refs/heads/main | cut -f1)
           test -n "$SHA"
-          echo "sha=$SHA" >> $GITHUB_OUTPUT
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
           echo "main = $SHA"
 
       - name: 這個 commit 部署過了嗎
@@ -50,27 +71,134 @@ jobs:
           path: .deployed
           key: pages-deployed-${{ steps.head.outputs.sha }}
 
-      - name: 已部署過 → 略過
-        if: steps.done.outputs.cache-hit == 'true' && github.event_name != 'workflow_dispatch'
-        run: echo "main (${{ steps.head.outputs.sha }}) 已部署過, 略過。"
+      - name: 要不要部署
+        id: go
+        run: |
+          if [ "${{ steps.done.outputs.cache-hit }}" = "true" ] && [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            echo "main (${{ steps.head.outputs.sha }}) 已部署過, 略過。" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "yes=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # ---- 取出 repo: 留著上一次的 git 物件, 只向 GitHub 補差異 ----
+      # 每次都重新下載整個 repo 是部署裡最慢的一步 (2026/12/23 實測 55~80 秒, 幾乎全花在 fetch)。
+      # 作法: 把 .git 存進快取; 還原之後 actions/checkout 會沿用它 (它本來就支援「目錄裡已經有 repo」),
+      # 只下載「上一次之後才有的東西」。一週存一次、每月重來一次 (免得越積越大)。
+      # ⚠「讓上一次的 commit 成為協商起點」那一步不能少: checkout 用 commit 編號取出時不會留下任何 refs,
+      #   而 git 只拿 refs/ 底下的東西去跟對方比對 —— 少了它, 有快取也照樣整包重抓
+      #   (2026/12/23 實測同一組 commit: 沒有 ref 59 秒, 有 ref 9 秒)。
+      # 壞掉了怎麼辦: 還原出來的東西不能用 → 當作沒有快取; 沿用它取出失敗 → 清掉、完整下載一次。都不會擋部署。
+      # 要強制重來: 把 key 的 v1 改成 v2。
+      - name: git 快取鍵
+        id: gk
+        if: steps.go.outputs.yes == 'true'
+        run: |
+          echo "key=deploy-git-v1-$(date -u +%Y-%m)-$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+          echo "prefix=deploy-git-v1-$(date -u +%Y-%m)-" >> "$GITHUB_OUTPUT"
+
+      - name: 上一次的 git 物件 (快取)
+        id: gitc
+        if: steps.go.outputs.yes == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .git
+          key: ${{ steps.gk.outputs.key }}
+          restore-keys: |
+            ${{ steps.gk.outputs.prefix }}
+
+      - name: 讓上一次的 commit 成為協商起點
+        if: steps.go.outputs.yes == 'true'
+        run: |
+          if [ -d .git ] && PREV=$(git rev-parse -q --verify 'HEAD^{commit}' 2>/dev/null); then
+            git update-ref refs/cache/prev "$PREV"
+            echo "沿用上一次的 git 物件: 上次取出的是 ${PREV:0:8}, .git $(du -sh .git | cut -f1)"
+          else
+            rm -rf .git
+            echo "沒有可用的 git 快取 → 這次完整下載"
+          fi
+
+      # 正式部署一律用剛才讀到的 main; dry_run 用畫面上選的分支當下的 commit (測試那個分支的建站程式)。
+      # 兩種都用 commit 編號取出 —— dry_run 測到的就是正式部署走的那條路。
+      # persist-credentials: false → 存取權杖不留在 .git/config 裡 (後面沒有步驟需要它, 而且 .git 會被存進快取)。
+      - uses: actions/checkout@v4
+        id: co
+        if: steps.go.outputs.yes == 'true'
+        continue-on-error: true
+        with:
+          ref: ${{ github.event.inputs.dry_run == 'yes' && github.sha || steps.head.outputs.sha }}
+          persist-credentials: false
+
+      - name: 取出失敗 → 清掉重來
+        if: steps.go.outputs.yes == 'true' && steps.co.outcome == 'failure'
+        run: |
+          echo "::warning::取出 repo 失敗, 清掉後完整下載一次 (每次都出現的話, 把 deploy.yml 裡的 deploy-git-v1 改成 v2)"
+          rm -rf .git
 
       - uses: actions/checkout@v4
-        if: steps.done.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch'
+        id: co2
+        if: steps.go.outputs.yes == 'true' && steps.co.outcome == 'failure'
         with:
-          ref: ${{ steps.head.outputs.sha }}
+          ref: ${{ github.event.inputs.dry_run == 'yes' && github.sha || steps.head.outputs.sha }}
+          persist-credentials: false
 
-      - name: 準備網站檔案
-        if: steps.done.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch'
+      - uses: actions/setup-python@v5
+        id: py
+        if: steps.go.outputs.yes == 'true'
+        with:
+          python-version: "3.11"
+
+      # pandas / numpy (策略追蹤) + orjson (還原每檔 JSON 快 3 倍) 裝在 venv 裡整包快取, 平常不必 pip install。
+      # 要強制重裝: 把 key 的 v1 改成 v2。
+      - name: Python 套件快取 (venv)
+        id: venv
+        if: steps.go.outputs.yes == 'true'
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: site-venv-${{ runner.os }}-py${{ steps.py.outputs.python-version }}-v1
+
+      # 快取命中而且套件都能用 → 這一步 1 秒內結束。沒命中、或還原出來的環境壞了 → 現裝。
+      # 裝不起來不擋部署: build_site.py 本身只用標準庫; 沒有 pandas 時策略追蹤沿用線上那一份 (會標警告)。
+      - name: 準備 Python 套件 (快取沒命中或環境壞掉才安裝)
+        if: steps.go.outputs.yes == 'true'
+        continue-on-error: true
+        timeout-minutes: 8
         run: |
-          rm -rf _site && mkdir -p _site
-          cp -r index.html stocks.html detail.html stock.html rank.html concept.html screener.html strategy.html help.html analysis.html assets data .nojekyll _site/ 2>/dev/null || true
+          CHECK="import pandas, numpy, orjson; print('pandas', pandas.__version__, 'numpy', numpy.__version__)"
+          if [ -x .venv/bin/python ] && .venv/bin/python -c "$CHECK"; then exit 0; fi
+          if [ "${{ steps.venv.outputs.cache-hit }}" = "true" ]; then
+            echo "::warning::快取裡的 Python 環境不能用, 這次現裝 (每次都出現的話, 把 deploy.yml 快取 key 結尾的 v1 改成 v2)"
+          fi
+          rm -rf .venv .venv.tmp
+          python -m venv .venv.tmp
+          timeout 300 .venv.tmp/bin/python -m pip install --quiet --disable-pip-version-check pandas numpy orjson
+          .venv.tmp/bin/python -c "$CHECK"
+          mv .venv.tmp .venv      # 驗證過才放到會被快取的位置 (壞掉的環境不會被存起來)
 
       - name: Setup Pages
-        if: steps.done.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch'
+        id: pages
+        if: steps.go.outputs.yes == 'true'
         uses: actions/configure-pages@v5
 
+      # 內容檢查沒過 (結束碼 1) → 這一步失敗, 後面不部署, 線上維持上一版。
+      - name: 組出網站內容
+        if: steps.go.outputs.yes == 'true'
+        run: |
+          PY=python
+          if [ -x .venv/bin/python ] && .venv/bin/python -c "import pandas, numpy" 2>/dev/null; then PY=.venv/bin/python; fi
+          echo "使用 $PY"
+          $PY tools/build_site.py --out _site --py "$PY" \
+            --strategy-fallback "${{ steps.pages.outputs.base_url }}/data/strategy610.json"
+
+      - name: (測試) 不部署
+        if: steps.go.outputs.yes == 'true' && github.event.inputs.dry_run == 'yes'
+        run: |
+          cat _site/build.json
+          echo "dry_run: 網站內容已組好並通過檢查 ($(du -sh _site | cut -f1)), 沒有部署。" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Upload artifact
-        if: steps.done.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch'
+        if: steps.go.outputs.yes == 'true' && github.event.inputs.dry_run != 'yes'
         uses: actions/upload-pages-artifact@v3
         with:
           path: _site
@@ -79,7 +207,7 @@ jobs:
       # 11/10 實測:逾時取消後等 1 分鐘重新部署, 44 秒就成功 → 失敗就重試, 最多 3 次。
       - name: Deploy to GitHub Pages
         id: deployment
-        if: steps.done.outputs.cache-hit != 'true' || github.event_name == 'workflow_dispatch'
+        if: steps.go.outputs.yes == 'true' && github.event.inputs.dry_run != 'yes'
         continue-on-error: true
         uses: actions/deploy-pages@v4
         with:
@@ -113,6 +241,27 @@ jobs:
         if: steps.deployment.outcome == 'success' || steps.deployment2.outcome == 'success' || steps.deployment3.outcome == 'success'
         run: mkdir -p .deployed && date > .deployed/ok
 
+      # ---- 收尾: 把 git 物件存起來給之後用 ----
+      # 本週 (或本月) 第一次才存; 排在部署之後, 不拖慢網站更新。前面的步驟失敗也照存 (取出成功就好)。
+      - name: 存 git 快取之前的檢查
+        id: gsafe
+        if: always() && steps.go.outputs.yes == 'true' && steps.gitc.outputs.cache-hit != 'true' && (steps.co.outcome == 'success' || steps.co2.outcome == 'success')
+        run: |
+          if git config --local --get-regexp 'extraheader|^credential\.|^includeif\.' >/dev/null 2>&1; then
+            echo "::warning::.git/config 裡還留著連線設定, 這次不存 git 快取"
+            exit 0
+          fi
+          git rev-parse -q --verify 'HEAD^{commit}' >/dev/null || exit 0
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+          echo ".git $(du -sh .git | cut -f1)"
+
+      - name: 存下 git 物件 (快取)
+        if: always() && steps.gsafe.outputs.ok == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .git
+          key: ${{ steps.gk.outputs.key }}
+
 # 部署方式:GitHub 官方 Actions 部署 (Settings → Pages → Source 設為 "GitHub Actions")。
-# 新增 HTML 頁面時, 上面「準備網站檔案」的 cp 清單要加 (其他會部署的 workflow 也要, 見 CLAUDE.md)。
 # 固定網址: https://<帳號>.github.io/<倉庫名>/

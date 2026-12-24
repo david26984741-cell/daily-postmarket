@@ -1,30 +1,77 @@
-# .github/workflows/exright_daily.yml
-#
-# 每日增量 —— 只抓當月, 偵測到新事件時重算還原因子。
-# 若你想併進既有的每日 workflow, 把 steps 直接搬過去即可。
-
 name: 除權息每日增量
 
+# 抓當月除權息事件 (證交所 + 櫃買), 有新事件或有新的日K時重算還原因子 (data/adjfactor/)。
+#
+# 2026/12 改成「每日抓取跑完之後」才跑 (以前是固定 15:30, 比每日抓取的 15:35 還早):
+#   · 還原因子要用到當天的現股日K — 15:30 那時當天日K還沒進來, 所以因子永遠慢一天,
+#     當天有除權息的股票 (驗收測試 §4.3b) 當天算不出來。
+#   · 以前 commit 後直接 git push、沒有重試, 剛好撞上每日抓取在推資料就整個失敗。
+# 回補日K、資料修補跑完也會重算一次 (補進來的價格會影響因子)。
+#
+# 防空轉: 觸發它的那次執行如果沒有推任何東西 (例: 補位班次發現資料已齊全而略過),
+#         main 沒有變 → 這裡也略過。手動觸發一律執行。
+
 on:
-  schedule:
-    - cron: "30 7 * * 1-5"        # UTC 07:30 = 台北 15:30, 收盤後
+  workflow_run:
+    # ⚠ 這裡列的是 workflow 的「名稱」(name:), 改名要一起改。
+    workflows:
+      - 每日盤後資料抓取與部署
+      - 回補日K股價
+      - 資料修補
+    types: [completed]
   workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: daily-postmarket-exright
+  cancel-in-progress: false
+
 jobs:
   daily:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      # 觸發它的那次執行開跑時 main 在哪個 commit (head_sha) vs 現在 → 一樣 = 那次執行沒有推東西。
+      - name: main 有沒有新資料
+        id: go
+        env:
+          BEFORE: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          NOW=$(git ls-remote "https://github.com/${{ github.repository }}" refs/heads/main | cut -f1)
+          if [ -n "$NOW" ] && [ "$NOW" = "$BEFORE" ]; then
+            echo "yes=false" >> "$GITHUB_OUTPUT"
+            echo "main 沒有新的 commit ($NOW) → 略過" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # ref: main — 取開跑當下的最新版。只取用得到的: 程式、除權息、還原因子、現股日K (不必拉整個 repo)。
       - uses: actions/checkout@v4
+        if: steps.go.outputs.yes == 'true'
+        with:
+          ref: main
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*.py
+            /tools/
+            /data/exright/
+            /data/adjfactor/
+            /data/days/kline/
+            /data/kline/
 
       - uses: actions/setup-python@v5
+        if: steps.go.outputs.yes == 'true'
         with:
           python-version: "3.11"
 
       - name: 抓當月除權息 (覆蓋既有同鍵資料)
+        if: steps.go.outputs.yes == 'true'
         env:
           EXRIGHT_SLEEP: "3.2"
         run: |
@@ -32,15 +79,16 @@ jobs:
           python scrape_exright.py --market both --start "$YM" --end "$YM" --no-resume
 
       - name: 重算還原因子
+        if: steps.go.outputs.yes == 'true'
         run: python build_adjfactor.py
 
       - name: 驗收測試 (回歸保護)
+        if: steps.go.outputs.yes == 'true'
         run: python test_exright.py | tee acceptance_report.txt
 
+      # 只收除權息與還原因子; 被別人搶先推了會自動接在後面再推 (tools/commit_data.sh)。
       - name: Commit
-        run: |
-          git config user.name  "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/exright data/adjfactor
-          git diff --staged --quiet || git commit -m "除權息每日增量 $(TZ=Asia/Taipei date +%F)"
-          git push
+        if: steps.go.outputs.yes == 'true'
+        env:
+          COMMIT_PATHS: data/exright data/adjfactor
+        run: bash tools/commit_data.sh "除權息每日增量 $(TZ=Asia/Taipei date +%F)"
