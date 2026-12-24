@@ -396,6 +396,7 @@
   "2025/05/16",
   "2025/05/15",
   "2025/05/14",
+  "2025/05/13",
   "2025/05/12",
   "2025/05/09",
   "2025/05/08",
@@ -1875,6 +1876,7 @@
   "2019/04/16",
   "2019/04/15",
   "2019/04/12",
+  "2019/04/11",
   "2019/04/10",
   "2019/04/09",
   "2019/04/08",
@@ -1940,6 +1942,7 @@
   "2018/12/26",
   "2018/12/25",
   "2018/12/24",
+  "2018/12/22",
   "2018/12/21",
   "2018/12/20",
   "2018/12/19",
@@ -2123,6 +2126,7 @@
   "2018/04/09",
   "2018/04/03",
   "2018/04/02",
+  "2018/03/31",
   "2018/03/30",
   "2018/03/29",
   "2018/03/28",
@@ -2242,6 +2246,7 @@
   "2017/10/05",
   "2017/10/03",
   "2017/10/02",
+  "2017/09/30",
   "2017/09/29",
   "2017/09/28",
   "2017/09/27",
@@ -2327,6 +2332,7 @@
   "2017/06/07",
   "2017/06/06",
   "2017/06/05",
+  "2017/06/03",
   "2017/06/02",
   "2017/06/01",
   "2017/05/31",
@@ -2395,6 +2401,7 @@
   "2017/02/22",
   "2017/02/21",
   "2017/02/20",
+  "2017/02/18",
   "2017/02/17",
   "2017/02/16",
   "2017/02/15",
@@ -2498,6 +2505,7 @@
   "2016/09/14",
   "2016/09/13",
   "2016/09/12",
+  "2016/09/10",
   "2016/09/09",
   "2016/09/08",
   "2016/09/07",
@@ -2552,7 +2560,7 @@
   "2014/01/02"
  ],
  "latest_date": "2026/12/23",
- "updated_at": "2026-12-24T10:39:36+08:00",
+ "updated_at": "2026-12-24T10:56:33+08:00",
  "stocks": [
   {
    "code": "CA",
@@ -17096,10 +17104,11 @@
   "2018/08/16": {
    "options_foreign": "資料未更新",
    "options_dealer": "資料未更新",
-   "foreign_fut_spot": "資料未更新",
+   "foreign_fut_spot": "partial",
    "large_opt": "ok",
-   "large_fut_txf": "資料未更新",
-   "stocks": "資料未更新"
+   "large_fut_txf": "ok",
+   "stocks": "ok (195 檔)",
+   "large_fut_index": "ok (20 契約)"
   },
   "2018/08/17": {
    "options_foreign": "資料未更新",
@@ -20992,10 +21001,11 @@
   "2020/08/19": {
    "options_foreign": "資料未更新",
    "options_dealer": "資料未更新",
-   "foreign_fut_spot": "資料未更新",
+   "foreign_fut_spot": "partial",
    "large_opt": "ok",
-   "large_fut_txf": "資料未更新",
-   "stocks": "資料未更新"
+   "large_fut_txf": "ok",
+   "stocks": "ok (204 檔)",
+   "large_fut_index": "ok (22 契約)"
   },
   "2020/08/20": {
    "options_foreign": "資料未更新",
@@ -25126,6 +25136,78 @@
    "fkline": "ok (299 檔 · 每日行情(全部))",
    "txf": "ok",
    "txk": "ok (5 商品, 4 含夜盤)"
+  },
+  "2025/05/13": {
+   "options_foreign": "ok",
+   "options_dealer": "ok",
+   "foreign_fut_spot": "ok",
+   "large_opt": "ok",
+   "large_fut_txf": "ok",
+   "stocks": "ok (304 檔)",
+   "large_fut_index": "ok (26 契約)"
+  },
+  "2019/04/11": {
+   "options_foreign": "資料未更新",
+   "options_dealer": "資料未更新",
+   "foreign_fut_spot": "partial",
+   "large_opt": "ok",
+   "large_fut_txf": "ok",
+   "stocks": "ok (196 檔)",
+   "large_fut_index": "ok (20 契約)"
+  },
+  "2018/12/22": {
+   "options_foreign": "資料未更新",
+   "options_dealer": "資料未更新",
+   "foreign_fut_spot": "partial",
+   "large_opt": "ok",
+   "large_fut_txf": "ok",
+   "stocks": "ok (195 檔)",
+   "large_fut_index": "ok (20 契約)"
+  },
+  "2018/03/31": {
+   "options_foreign": "資料未更新",
+   "options_dealer": "資料未更新",
+   "foreign_fut_spot": "partial",
+   "large_opt": "ok",
+   "large_fut_txf": "ok",
+   "stocks": "ok (193 檔)",
+   "large_fut_index": "ok (19 契約)"
+  },
+  "2017/09/30": {
+   "options_foreign": "資料未更新",
+   "options_dealer": "資料未更新",
+   "foreign_fut_spot": "資料未更新",
+   "large_opt": "ok",
+   "large_fut_txf": "ok",
+   "stocks": "ok (191 檔)",
+   "large_fut_index": "ok (17 契約)"
+  },
+  "2017/06/03": {
+   "options_foreign": "資料未更新",
+   "options_dealer": "資料未更新",
+   "foreign_fut_spot": "資料未更新",
+   "large_opt": "ok",
+   "large_fut_txf": "ok",
+   "stocks": "ok (189 檔)",
+   "large_fut_index": "ok (17 契約)"
+  },
+  "2017/02/18": {
+   "options_foreign": "資料未更新",
+   "options_dealer": "資料未更新",
+   "foreign_fut_spot": "資料未更新",
+   "large_opt": "ok",
+   "large_fut_txf": "ok",
+   "stocks": "ok (203 檔)",
+   "large_fut_index": "ok (15 契約)"
+  },
+  "2016/09/10": {
+   "options_foreign": "資料未更新",
+   "options_dealer": "資料未更新",
+   "foreign_fut_spot": "資料未更新",
+   "large_opt": "ok",
+   "large_fut_txf": "ok",
+   "stocks": "ok (220 檔)",
+   "large_fut_index": "ok (12 契約)"
   }
  }
 }
