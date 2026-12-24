@@ -121,12 +121,205 @@ def probe_daily_all(date_slash):
             print(f"         標題: {lines[0][:110]}")
 
 
+def _raw_get(url, headers, timeout=40):
+    """直接用 urllib 抓一次 (不經 net.request): 探測要看的是 HTTP 狀態、回應標頭與「還沒解碼」的位元組,
+    連線層只回解碼後的文字。回傳 (狀態碼, 最後落在哪個網址, 標頭, 解壓後的位元組, 傳輸時的大小)。"""
+    import gzip, zlib, urllib.request, urllib.error
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        r = urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        r = e                                    # 4xx / 5xx 也有內容可以看 (擋駕頁長什麼樣)
+    with r:
+        raw = r.read()
+        status = getattr(r, "status", None) or getattr(r, "code", 0)
+        final, hdr = r.geturl(), r.headers
+    wire = len(raw)
+    enc = (hdr.get("Content-Encoding") or "").lower()
+    if "gzip" in enc:
+        raw = gzip.decompress(raw)
+    elif "deflate" in enc:
+        try:
+            raw = zlib.decompress(raw)
+        except zlib.error:
+            raw = zlib.decompress(raw, -zlib.MAX_WBITS)
+    return status, final, hdr, raw, wire
+
+
+def _table_spans(html):
+    """每個 <table> 在原始 HTML 裡的 (起, 迄) 位置, 順序與 scrape.html_tables() 相同 (依開始標籤出現的先後)。"""
+    import re
+    spans, stack = [], []
+    for m in re.finditer(r"<table\b|</table\s*>", html, re.I):
+        if m.group(0)[1] != "/":
+            spans.append([m.start(), len(html)])
+            stack.append(len(spans) - 1)
+        elif stack:
+            spans[stack.pop()][1] = m.end()
+    return spans
+
+
+def probe_stock_list():
+    """探測期交所「股票期貨、選擇權交易標的」頁 (scrape.STOCK_LIST) 現在實際長什麼樣。只讀, 不寫任何檔。
+
+    第 1 段的「官方清單」就是從這一頁解析出來的。期交所改版 → 解析落空 → 第 1 段只剩一行警告;
+    這時用這個旗標看清楚: HTTP 狀態、編碼、有幾張表、每張表幾列幾欄、表頭、前幾列的原始 HTML
+    (用 repr 印, 換行與空白原樣看得到), 以及頁面是不是改成分頁 / 用 JavaScript 載入
+    (那樣 HTML 裡不會有整張表, 要另外找它實際呼叫的資料位址)。
+    在 GitHub 上: 「資料稽核」workflow 的 probe_list 填 yes。"""
+    import re
+    from collections import Counter
+    url = scrape.STOCK_LIST
+    print(f"\n[L] 期交所股票期貨標的清單頁 格式探測\n    {url}")
+
+    def show(s, cap=2600):
+        r = repr(s)
+        return r if len(r) <= cap else r[:cap] + f" …(共 {len(r)} 字, 以下省略)"
+
+    # ---- 1. 回應本身 ----
+    try:
+        status, final, hdr, raw, wire = _raw_get(url, {"User-Agent": scrape.BROWSER_UA,
+                                                       "Accept-Encoding": "gzip",
+                                                       "Accept-Language": "zh-TW,zh;q=0.9"})
+    except Exception as e:
+        print(f"    連線失敗: {type(e).__name__}: {e}")
+        return 1
+    print(f"    HTTP {status}" + (f"  (轉址後: {final})" if final != url else ""))
+    for k in ("Content-Type", "Content-Encoding", "Content-Length", "Last-Modified", "Cache-Control", "Server"):
+        if hdr.get(k):
+            print(f"    {k}: {hdr.get(k)}")
+    print(f"    傳輸 {wire:,} bytes → 解壓後 {len(raw):,} bytes")
+
+    # ---- 2. 編碼 ----
+    m1 = re.search(r"charset=([\w-]+)", hdr.get("Content-Type") or "", re.I)
+    m2 = re.search(rb"<meta[^>]+charset=[\"']?([\w-]+)", raw[:8192], re.I)
+    print(f"    編碼: 標頭宣告 {m1.group(1) if m1 else '(沒寫)'} / <meta> 宣告 "
+          f"{m2.group(1).decode('ascii', 'replace') if m2 else '(沒寫)'}")
+    okenc = []
+    for enc in ("utf-8", "cp950"):
+        try:
+            raw.decode(enc)
+            okenc.append(enc)
+            print(f"    以 {enc} 嚴格解碼: 成功")
+        except UnicodeDecodeError as e:
+            print(f"    以 {enc} 嚴格解碼: 失敗 (第 {e.start} 個位元組起 {raw[e.start:e.start + 8]!r})")
+    use = "utf-8" if "utf-8" in okenc or not okenc else okenc[0]
+    html = raw.decode(use, errors="replace")
+    print(f"    以下用 {use} 解碼, 共 {len(html):,} 字")
+
+    # ---- 3. 頁面結構 ----
+    t = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+    print(f"\n    <title>: {' '.join(t.group(1).split()) if t else '(無)'}")
+    counts = []
+    for k in ("table", "thead", "tbody", "tr", "th", "td", "form", "select", "iframe", "script"):
+        n = len(re.findall("<" + k + r"\b", html, re.I))
+        counts.append(f"<{k}> {n}")
+    print("    標籤數: " + "  ".join(counts))
+    for m in re.finditer(r"<iframe\b[^>]*>", html, re.I):
+        print(f"    iframe: {show(m.group(0), 300)}")
+    for m in re.finditer(r"<form\b[^>]*>", html, re.I):
+        print(f"    form: {show(m.group(0), 300)}")
+    names = re.findall(r"<(?:input|select)\b[^>]*\bname=[\"']?([\w.\-\[\]]+)", html, re.I)
+    if names:
+        print(f"    表單欄位 name: {', '.join(dict.fromkeys(names))}")
+    srcs = re.findall(r"<script\b[^>]*\bsrc=[\"']?([^\"'\s>]+)", html, re.I)
+    print(f"    外部 script {len(srcs)} 個: {', '.join(srcs[:20])}")
+    hints = []
+    for m in re.finditer(r"ajax|fetch\(|getJSON|XMLHttpRequest|\.json|DataTable|pageSize|pagination|"
+                         r"下一頁|上一頁|window\.location|document\.write", html, re.I):
+        a, b = max(0, m.start() - 110), min(len(html), m.end() + 150)
+        hints.append((m.group(0), " ".join(html[a:b].split())))
+    print(f"    JavaScript 載入 / 分頁 的跡象: {len(hints)} 處" + ("" if hints else " (整張表應該就在 HTML 裡)"))
+    for k, ctx in hints[:12]:
+        print(f"      [{k}] …{ctx}…")
+    links = re.findall(r"href=[\"']?([^\"'\s>]+)", html, re.I)
+    dl = [h for h in dict.fromkeys(links) if re.search(r"\.(csv|xlsx?|ods|json|zip|txt)\b|down", h, re.I)]
+    print(f"    看起來像下載檔的連結 {len(dl)} 個: {', '.join(dl[:20])}")
+
+    # ---- 4. 每張表 ----
+    tables = scrape.html_tables(html)
+    spans = _table_spans(html)
+    print(f"\n    <table> 共 {len(tables)} 張")
+    if not tables:
+        body = re.sub(r"<(script|style)\b.*?</\1>", " ", html, flags=re.S | re.I)
+        body = " ".join(re.sub(r"<[^>]+>", " ", body).split())
+        print(f"    沒有表格。頁面文字前 1500 字: {body[:1500]}")
+        return 1
+    for i, tb in enumerate(tables):
+        rows = tb["rows"]
+        widths = Counter(len(r) for r in rows)
+        first = " | ".join(c["text"] for c in rows[0])[:200] if rows else ""
+        print(f"    表 {i}: 屬性 {tb['attrs']}  {len(rows)} 列  每列儲存格數 {dict(widths)}")
+        print(f"         第一列: {first}")
+
+    mi = max(range(len(tables)), key=lambda i: len(tables[i]["rows"]))
+    rows = tables[mi]["rows"]
+    a, b = spans[mi] if mi < len(spans) else (0, len(html))
+    seg = html[a:b]
+    trs = [m.group(0) for m in re.finditer(r"<tr\b.*?(?=<tr\b|</table\s*>|\Z)", seg, re.S | re.I)]
+    print(f"\n    列數最多的是表 {mi} ({len(rows)} 列; 原始 HTML 裡切出 {len(trs)} 個 <tr>)")
+    print(f"    表格開始標籤前 400 字: {show(html[max(0, a - 400):a], 900)}")
+    print(f"    表格開頭 (到第一個 <tr> 之前): {show(seg[:seg.lower().find('<tr')] if '<tr' in seg.lower() else seg[:300], 900)}")
+    print(f"    表格結束後 400 字: {show(html[b:b + 400], 900)}")
+
+    heads = [r for r in rows if r and all(c["th"] for c in r)]
+    data = [r for r in rows if r and not all(c["th"] for c in r)]
+    print(f"\n    表頭列 (整列都是 <th>) {len(heads)} 列, 資料列 {len(data)} 列")
+    for r in heads[:4]:
+        print("      表頭: " + " | ".join(
+            c["text"] + (f" [colspan={c['colspan']}]" if c["colspan"] > 1 else "")
+            + (f" [rowspan={c['rowspan']}]" if c["rowspan"] > 1 else "") for c in r))
+    width = Counter(len(r) for r in data).most_common(1)[0][0] if data else 0
+    print(f"    資料列最常見的欄數: {width}")
+    for j in range(width):
+        vals = Counter(r[j]["text"] for r in data if len(r) == width)
+        top = vals.most_common(8)
+        if len(vals) <= 8:
+            desc = "  ".join(f"{v!r}×{n}" for v, n in top)
+        else:
+            lens = sorted(len(v) for v in vals)
+            desc = (f"{len(vals)} 種不同的值, 長度 {lens[0]}~{lens[-1]}; 例: "
+                    + "  ".join(repr(v) for v, _ in top[:5]))
+        print(f"      欄 {j}: {desc}")
+
+    print("\n    原始 HTML — 前 7 個 <tr> (含表頭):")
+    for s in trs[:7]:
+        print(f"      {show(s)}")
+    print("    原始 HTML — 最後 3 個 <tr>:")
+    for s in trs[-3:]:
+        print(f"      {show(s)}")
+    for mark in ("小型", "*", "＊", "KY", "ETF", "+", "&amp;", "&nbsp;"):
+        hit = [s for s in trs if mark in s]
+        print(f"    含「{mark}」的 <tr> 共 {len(hit)} 個" + (", 前 2 個:" if hit else ""))
+        for s in hit[:2]:
+            print(f"      {show(s)}")
+
+    # ---- 5. 整張表 (解析後), 供離線比對 ----
+    print(f"\n    表 {mi} 全部資料列 (儲存格以 | 分隔):")
+    for r in data:
+        print("      " + " | ".join(c["text"] for c in r))
+
+    # ---- 6. 正式路徑: 走共用連線層拿到的是不是同一份 ----
+    try:
+        txt = scrape.http_get(url, headers={"User-Agent": scrape.BROWSER_UA}, timeout=40, label="股票期貨標的清單")
+        same = "與上面完全相同" if txt == html else f"與上面不同 (長度 {len(txt):,} vs {len(html):,})"
+        print(f"\n    走 net.request 再抓一次: {len(txt):,} 字, {same}")
+    except Exception as e:
+        print(f"\n    走 net.request 再抓一次: 失敗 {type(e).__name__}: {e}")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", default=None, help="用來檢查 CSV 的日期 YYYY/MM/DD (預設: index.json 最新日)")
     ap.add_argument("--probe-zip", action="store_true",
                     help="只探測每日行情 zip 的欄位格式 (診斷股期日K抓取用)")
+    ap.add_argument("--probe-list", action="store_true",
+                    help="只探測期交所股票期貨標的清單頁的格式 (診斷第 1 段清單比對用)")
     a = ap.parse_args()
+
+    if a.probe_list:
+        return probe_stock_list()
 
     if a.probe_zip:
         idx = scrape.load_json(os.path.join(scrape.DATA, "index.json"), {})

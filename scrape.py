@@ -29,6 +29,7 @@ GitHub Actions 每交易日 15:00 後觸發, 入口是 tools/daily.py (同時跑
 """
 
 import os, sys, json, time, argparse, datetime
+from html.parser import HTMLParser
 from concurrent.futures import ThreadPoolExecutor
 
 import net
@@ -45,6 +46,8 @@ TWSE_BFI = "https://www.twse.com.tw/rwd/zh/fund/BFI82U"
 TWSE_MI  = "https://www.twse.com.tw/rwd/zh/afterTrading/MI_INDEX"
 TWSE_MI_OLD = "https://www.twse.com.tw/exchangeReport/MI_INDEX"     # 舊版路徑, 新版失敗時的備援
 TPEX_DQ  = "https://www.tpex.org.tw/www/zh-tw/afterTrading/dailyQuotes"
+# 期交所「股票期貨、選擇權交易標的」— 現行契約的官方清單 (HTML 頁, 不是下載檔)。只有稽核用 (tools/audit.py)。
+STOCK_LIST = "https://www.taifex.com.tw/cht/2/stockLists"
 KLINE = os.path.join(DATA, "kline")
 
 # 來源 (CSV 下載端點皆為 Big5/MS950 編碼)
@@ -688,6 +691,93 @@ def resolve_sid(short, name2sid, stock_map):
         if sid:
             return sid
     return ""
+
+
+# ----------------------------------------------------------------------------- HTML 表格 (標準庫)
+class _TableGrabber(HTMLParser):
+    """把 HTML 裡每個 <table> 攤平成「列 → 儲存格」。巢狀表格各自成一張表 (外層儲存格不含內層的字)。
+    沒寫結束標籤的 <tr> / <td> 也收得起來 (下一個開始標籤出現時自動收尾)。"""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.tables = []
+        self._open = []          # 還沒遇到 </table> 的表, 最內層在最後: {"table", "row", "cell"}
+        self._mute = 0           # 在 <script> / <style> 裡面: 內容不是給人看的字
+
+    def _end_cell(self, fr):
+        c = fr["cell"]
+        if c is not None:
+            c["text"] = " ".join("".join(c["text"]).split())
+            fr["row"].append(c)
+            fr["cell"] = None
+
+    def _end_row(self, fr):
+        self._end_cell(fr)
+        if fr["row"] is not None:
+            fr["table"]["rows"].append(fr["row"])
+            fr["row"] = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("script", "style"):
+            self._mute += 1
+        if tag == "table":
+            t = {"attrs": dict(attrs), "rows": []}
+            self.tables.append(t)
+            self._open.append({"table": t, "row": None, "cell": None})
+            return
+        if not self._open:
+            return
+        fr = self._open[-1]
+        if tag == "tr":
+            self._end_row(fr)
+            fr["row"] = []
+        elif tag in ("td", "th"):
+            self._end_cell(fr)
+            if fr["row"] is None:
+                fr["row"] = []
+            a = dict(attrs)
+
+            def span(k):
+                try:
+                    return max(1, int(a.get(k) or 1))
+                except ValueError:
+                    return 1
+            fr["cell"] = {"text": [], "th": tag == "th", "colspan": span("colspan"), "rowspan": span("rowspan")}
+        elif tag == "br" and fr["cell"] is not None:
+            fr["cell"]["text"].append(" ")
+
+    def handle_endtag(self, tag):
+        if tag in ("script", "style"):
+            self._mute = max(0, self._mute - 1)
+        if not self._open:
+            return
+        fr = self._open[-1]
+        if tag in ("td", "th"):
+            self._end_cell(fr)
+        elif tag == "tr":
+            self._end_row(fr)
+        elif tag == "table":
+            self._end_row(fr)
+            self._open.pop()
+
+    def handle_data(self, data):
+        if self._open and not self._mute and self._open[-1]["cell"] is not None:
+            self._open[-1]["cell"]["text"].append(data)
+
+    def close(self):
+        super().close()
+        while self._open:                # 整份文件結束還沒收尾的表
+            self._end_row(self._open.pop())
+
+
+def html_tables(html):
+    """HTML 文字 → [表, ...] (依出現順序)。
+    表 = {"attrs": <table> 的屬性, "rows": [[儲存格, ...], ...]};
+    儲存格 = {"text": 文字 (頭尾與連續空白已收掉), "th": 是不是 <th>, "colspan", "rowspan"}。"""
+    g = _TableGrabber()
+    g.feed(html)
+    g.close()
+    return g.tables
 
 
 def append_kline(sid, date_slash, ohlcv, book=None):
