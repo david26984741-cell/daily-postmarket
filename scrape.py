@@ -799,8 +799,9 @@ def parse_stock_list(html):
         要跟別處的名稱比對請先過 _norm_name()。
 
     欄位用表頭文字找, 不寫死第幾欄。這張表也列股票選擇權的標的, 所以只收「是股票期貨標的」的列。
-    看不懂的時候 (找不到表、少了欄位、同一個代號出現兩次、解析出的檔數與頁面自己寫的合計不符)
-    一律丟 ValueError —— 寧可讓稽核印「無法取得官方清單」, 也不要拿一份殘缺的清單去比。"""
+    看不懂的時候 (找不到表、少了欄位、同一個代號出現兩次、沒有合計列、解析出的檔數與頁面自己寫的合計不符)
+    一律丟 ValueError —— 寧可讓稽核印「無法取得官方清單」, 也不要拿一份殘缺的清單去比。
+    離線測試: test_stock_list.py (用的是真實頁面的一小段)。"""
     def key(s):
         return "".join(s.split())            # 表頭的 <br> 攤平後是空白, 去掉才好比
 
@@ -844,7 +845,10 @@ def parse_stock_list(html):
                          "shares": num(cells[c_shares])}
         if not out:
             raise ValueError("清單表裡一檔股票期貨都沒有解析到")
-        if total is not None and total != len(out):
+        if total is None:
+            # 合計列在表格最後面: 回應若在中途被截斷, 它會跟著不見 —— 所以「沒有合計列」不能放行
+            raise ValueError(f"清單表解析出 {len(out)} 檔, 但找不到最後的「標的合計數」列, 無法確認清單完整")
+        if total != len(out):
             raise ValueError(f"清單表解析出 {len(out)} 檔, 但頁面的「標的合計數」寫 {total} 檔")
         return out
     raise ValueError("找不到清單表 (表頭要同時有「商品代碼」與「證券代號」)")

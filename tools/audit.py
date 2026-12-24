@@ -173,7 +173,6 @@ def probe_stock_list():
     (那樣 HTML 裡不會有整張表, 要另外找它實際呼叫的資料位址)。
     在 GitHub 上: 「資料稽核」workflow 的 probe_list 填 yes。"""
     import re
-    from collections import Counter
     url = scrape.STOCK_LIST
     print(f"\n[L] 期交所股票期貨標的清單頁 格式探測\n    {url}")
 
@@ -374,7 +373,7 @@ def list_report(official, asof, local, rank_date, rank, day_status=""):
     out = [f"[1] 官方標的 {len(official)} 檔 / 本地清單 {len(local)} 檔"]
     if not official:
         return out
-    out.append(f"    官方 = 期交所現行契約" + (f" (清單生效日 {asof})" if asof else "")
+    out.append("    官方 = 期交所現行契約" + (f" (清單生效日 {asof})" if asof else "")
                + "; 本地清單 = data/stock_map.json (歷來抓到過的, 含已下市)"
                + (f"; 最新排行 = data/rank.json {rank_date}, {len(rank)} 檔" if rank else ""))
 
@@ -422,16 +421,17 @@ def list_report(official, asof, local, rank_date, rank, day_status=""):
     out.append(f"    證券代號 ({len(both)} 檔逐一比對) 與官方不同: " + (", ".join(diff) if diff else "無"))
     out.append("    本地清單缺證券代號、官方有 (可照官方補): " + (", ".join(blank) if blank else "無"))
 
-    groups = {}
-    for c in sorted(set(official) & set(rank)):
-        mine = rank[c].get("shares")
-        if mine is not None and mine != official[c]["shares"]:
-            groups.setdefault((official[c]["shares"], mine), []).append(f"{c}={_off_name(official[c])}")
-    n = sum(len(v) for v in groups.values())
-    out.append("    每口股數 (rank.json 的 shares; 金額 / 規模用它算) 與官方不同: " + (f"{n} 檔" if n else "無"))
-    for (theirs, mine), items in sorted(groups.items(), reverse=True):
-        out.append(f"      官方 {theirs:,} / 本地 {mine:,} — {len(items)} 檔:")
-        out += _wrap(items)
+    if rank:
+        groups = {}
+        for c in sorted(set(official) & set(rank)):
+            mine = rank[c].get("shares")
+            if mine is not None and mine != official[c]["shares"]:
+                groups.setdefault((official[c]["shares"], mine), []).append(f"{c}={_off_name(official[c])}")
+        n = sum(len(v) for v in groups.values())
+        out.append("    每口股數 (rank.json 的 shares; 金額 / 規模用它算) 與官方不同: " + (f"{n} 檔" if n else "無"))
+        for (theirs, mine), items in sorted(groups.items(), reverse=True):
+            out.append(f"      官方 {theirs:,} / 本地 {mine:,} — {len(items)} 檔:")
+            out += _wrap(items)
     return out
 
 
@@ -469,7 +469,6 @@ def main():
         official = scrape.parse_stock_list(html)
         asof = scrape.stock_list_asof(html)
     except Exception as e:
-        official = {}
         print(f"[警告] 無法取得官方清單: {e}")
         print("        連得上卻解析不了 = 頁面格式變了 → python tools/audit.py --probe-list"
               " (workflow: probe_list=yes) 看它現在長什麼樣")
