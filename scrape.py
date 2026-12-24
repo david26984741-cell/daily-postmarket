@@ -978,42 +978,6 @@ def is_stock_fut(code, name):
     return len(code) == 2 and code not in NON_STOCK_2CHAR and "(" not in (name or "")
 
 
-# 每口的股數 / 受益權單位 (期交所契約規格), 鍵 = (是不是小型, 是不是 ETF 期貨)。
-# 2026/12/24 對期交所「股票期貨、選擇權交易標的」清單頁的「標準型證券股數/受益權單位」欄實測:
-#   個股期貨 2,000 股 (250 檔)、小型個股期貨 100 股 (50 檔)、ETF 期貨 10,000 受益權單位 (24 檔)、小型 ETF 期貨 1,000 (3 檔)。
-LOT_SHARES = {(False, False): 2000, (True, False): 100, (False, True): 10000, (True, True): 1000}
-
-
-def is_mini_fut(name):
-    """契約名稱開頭是「小型」= 小型契約 (「小型台積電期貨」「小型元大台灣50ETF期貨」)。"""
-    return str(name or "").startswith("小型")
-
-
-def is_etf_fut(name):
-    """契約名稱裡有「ETF」= ETF 期貨。期交所的 ETF 期貨都叫「<ETF 簡稱>ETF期貨」(「元大台灣50ETF期貨」「統一FANG+ETF期貨」)。
-    2026/12/24 用證券代號交叉核對 (ETF 的證券代號是 00 開頭), 實測: 歷來 444 個契約裡名稱有「ETF」的 29 個,
-    查得到證券代號的 28 個全部是 00 開頭; 名稱沒有「ETF」的, 沒有一個的證券代號是 00 開頭。"""
-    return "ETF" in str(name or "").upper()
-
-
-def lot_shares(name, mini=None):
-    """由契約名稱得到每口的股數 / 受益權單位 —— 全站的金額與規模 (口數 × 價格 × 這個數) 都用它。
-
-    name = 大額交易人檔的契約名稱 (「台積電期貨」「小型元大台灣50ETF期貨」), 或 stock_map 的 short。
-    mini = 指定「當成小型 / 當成一般契約」來算 (策略追蹤算口數時, 有小型契約的標的一律用小型; 研究程式把小型
-           折算成本尊的口數時要本尊的單位); 不給就看名稱。
-
-    為什麼看名稱、不查官方清單頁: 每日抓取不該多依賴一個網頁 (它掛了排行就算不出來), 已下市的契約那一頁也沒有。
-    看名稱對不對, 由「資料稽核」第 1 段每次拿這個函式跟官方清單逐檔比 (不符會列出來)。
-    2026/12/24 實測: 現行 327 檔逐檔相同。已下市的 ETF 期貨 (NZ 元大寶滬深、OC FH滬深) 沒有官方清單可以對,
-    照 ETF 期貨算 10,000 (推測: 當時的契約規格沒有查到)。
-    前端有一份同樣的規則: stocks.html 裡的 lotShares() —— 改這裡要一起改, test_lot_shares.py 會拿兩邊逐個名稱比對。
-    其餘頁面 (rank / screener / strategy) 與每日報告不自己算, 讀 rank.json 每一列的 shares (_rank_row 用這個函式寫的)。"""
-    if mini is None:
-        mini = is_mini_fut(name)
-    return LOT_SHARES[(bool(mini), is_etf_fut(name))]
-
-
 # ----------------------------------------------------------------------------- storage
 def load_json(path, default):
     # sparse checkout 下「有進版控但這次沒取出來」的檔, 先向 git 要 (datastore.ensure_file)。
@@ -1537,7 +1501,7 @@ def _rank_row(doc, latest, stock_map, spot=None, fk=None):
     code = doc.get("code")
     info = stock_map.get(code, {})
     name = doc.get("name") or info.get("short") or code
-    mini = is_mini_fut(name)
+    mini = str(name).startswith("小型")
     sid = doc.get("sid") or info.get("sid", "")
 
     if spot is None:
@@ -1557,7 +1521,7 @@ def _rank_row(doc, latest, stock_map, spot=None, fk=None):
     # samt5: 現貨近五日均成交金額 (元) — 策略頁篩選器「股期規模 ÷ 現貨成交金額」的分母
     samt5 = _spot_turnover(spot, latest) if spot else None
     return {"code": code, "name": name, "sid": sid, "mini": mini,
-            "shares": lot_shares(name), "price": price, "price_prev": price_prev,
+            "shares": 100 if mini else 2000, "price": price, "price_prev": price_prev,
             "fprice": fprice, "fprice_prev": fprice_prev, "prev_date": prev,
             "main": net(a0), "main_prev": net(b0),
             "inst": net(a1), "inst_prev": net(b1),

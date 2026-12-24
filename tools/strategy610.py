@@ -10,8 +10,6 @@
 
 口徑:主力6-10 比率 = ((前十大−前五大交易人) − 2×(前十大−前五大特定法人)) / 全市場未沖銷。
 選股池:股票期貨、規模 2.5億~100億。每日取比率最高10檔多、最低10檔空。
-規模 = 全市場未沖銷 × 價格 × 每口股數 / 受益權單位 (scrape.lot_shares: 個股 2,000、小型 100、ETF 期貨 10,000、小型 ETF 1,000;
-  2026/12/24 以前 ETF 期貨也當成 2,000 / 100 算, 規模只有實際的 1/5、1/10)。
 進出場(去重+滾動):某檔入榜→隔一個交易日以【開盤價】買進;持有3個交易日,期間內再度入榜即把出場日重設為
   「最後一次入榜日+3個交易日」(續抱、不重複買進);連續3日未入榜於第3日【收盤】賣出;賣出後再入榜隔日開盤重買。
 價格每筆整筆同一來源:股期近月優先,缺漏退現股。成本忽略。
@@ -24,7 +22,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 import datastore                                    # noqa: E402
-import scrape                                       # noqa: E402  (lot_shares: 每口股數 / 受益權單位)
 
 DATA = datastore.DATA
 OUT  = os.path.join(DATA, "strategy610.json")       # 預設輸出位置; build_site.py 會用 --out 改到網站目錄
@@ -45,8 +42,8 @@ def build(out_path=None):
         code = d.get("code"); nm = str(d.get("name", ""))
         if not code: continue
         sid = d.get("sid") or smap.get(code, {}).get("sid", "")
-        mini = scrape.is_mini_fut(nm); names[code] = nm; sidmap[code] = sid; mini_of[code] = mini
-        shares = scrape.lot_shares(nm)
+        mini = nm.startswith("小型"); names[code] = nm; sidmap[code] = sid; mini_of[code] = mini
+        shares = 100 if mini else 2000
         for dt, recs in d["records"].items():
             t0 = t1 = None                           # 所有契約 (month 999999) 的 交易人(0) / 特定法人(1) 第一列
             for x in recs:
@@ -190,7 +187,7 @@ def build(out_path=None):
     has_mini = set(sidmap[c] for c in names if mini_of[c])
     def unit(code):
         um = (sidmap[code] in has_mini) or mini_of[code]
-        return scrape.lot_shares(names[code], mini=um), lastclose.get(code), um
+        return (100 if um else 2000), lastclose.get(code), um
     def basket(items):
         per = {}
         for code, dr, extra in items:
@@ -215,7 +212,7 @@ def build(out_path=None):
     out = {
         "updated": dates[T],
         "criteria": {
-            "universe": "股票期貨 · 規模 2.5億~100億(市場未沖銷 × 股期價 × 每口股數;ETF 期貨每口 10,000 受益權單位)",
+            "universe": "股票期貨 · 規模 2.5億~100億(市場未沖銷 × 股期價 × 每口股數)",
             "signal": "主力第6~10大淨部位比率 =（(前十大−前五大交易人) − 2×(前十大−前五大特定法人)) ÷ 全市場未沖銷",
             "rule": "每日比率最高10檔做多、最低10檔做空(固定各10檔)。去重+滾動:某檔入榜→隔日開盤買進,持有3個交易日;期間內再度入榜即續抱(出場日重設為末次入榜+3日、不重複買進);連續3日未入榜於第3日收盤賣出,之後再入榜隔日重買。",
             "price": "進場=隔日開盤價、出場=收盤價;股期近月優先,缺漏退現股。",

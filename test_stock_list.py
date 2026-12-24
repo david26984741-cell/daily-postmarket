@@ -566,8 +566,7 @@ def test_report_all_match():
     assert out[0] == "[1] 官方標的 11 檔 / 本地清單 11 檔"
     assert "清單生效日 2026/12/17" in out[1] and "data/rank.json 2026/12/23, 11 檔" in out[1]
     for head in ("官方有、本地清單沒有", "官方有、最新排行沒有", "最新排行有、官方沒有",
-                 "證券代號 (11 檔逐一比對) 與官方不同", "本地清單缺證券代號、官方有",
-                 "每口股數 — 程式的規則 (scrape.lot_shares 看契約名稱; 11 檔逐一比對)", "每口股數 — rank.json"):
+                 "證券代號 (11 檔逐一比對) 與官方不同", "本地清單缺證券代號、官方有", "每口股數"):
         assert _line(out, head).endswith(": 無"), _line(out, head)
     assert _line(out, "本地清單有、官方沒有").endswith("0 檔 — 其中已下市 (最新排行也沒有) 0 檔")
     assert not any("※" in l for l in out)
@@ -584,7 +583,7 @@ def test_report_differences():
     rank = _same_rank(off)
     del rank["VY"], rank["UJ"], rank["UR"]                       # 初版: ETF 期貨還沒進來
     rank["RM"] = {"code": "RM", "name": "富邦媒期貨", "shares": 2000}
-    rank["NY"]["shares"], rank["SR"]["shares"] = 2000, 100       # rank.json 還是舊程式寫的 (只分 2000 / 100)
+    rank["NY"]["shares"], rank["SR"]["shares"] = 2000, 100       # 現行程式的算法: 只分 2000 / 100
     out = audit.list_report(off, "2026/12/24", local, "2026/12/23", rank, "ok (9 檔) · 初版, 另 2 檔未更新")
 
     assert out[0] == "[1] 官方標的 11 檔 / 本地清單 12 檔"
@@ -593,7 +592,7 @@ def test_report_differences():
     text = "\n".join(out)
     for item in ("UJ=群益ESG投等債20+ETF(00937B)", "UR=統一FANG+ETF(00757)", "VY=主動復華未來50ETF(00991A)"):
         assert text.count(item) >= 1
-    assert sum("※" in l for l in out) == 3                       # 初版 + 清單生效日比排行新 + rank.json 還沒重產
+    assert sum("※" in l for l in out) == 2                       # 初版 + 清單生效日比排行新
     assert "初版" in _line(out, "※ 2026/12/23 的大額交易人還是初版")
     assert _line(out, "※ 官方清單生效日 2026/12/24")
     assert _line(out, "最新排行有、官方沒有").endswith(": RM=富邦媒")
@@ -602,32 +601,12 @@ def test_report_differences():
     # 兩邊都有的 10 檔 (VY 本地沒有): 證券代號
     assert _line(out, "證券代號 (10 檔逐一比對) 與官方不同").endswith(": CD=台積電 本地 2331 / 官方 2330")
     assert _line(out, "本地清單缺證券代號、官方有").endswith(": CA=南亞→1303")
-    # 每口股數: 規則 (看名稱) 是對的, 只是 rank.json 裡存的還是舊值 → 分開講, 並提示等下一次每日抓取
-    assert _line(out, "每口股數 — 程式的規則").endswith("8 檔逐一比對) 與官方不同: 無")   # 官方 11 檔裡排行有的 8 檔
-    assert _line(out, "每口股數 — rank.json").endswith(": 2 檔")
-    i = out.index(_line(out, "官方 10,000 / 存檔 2,000"))
+    # 每口股數
+    assert _line(out, "每口股數").endswith(": 2 檔")
+    i = out.index(_line(out, "官方 10,000 / 本地 2,000"))
     assert out[i].endswith("— 1 檔:") and out[i + 1].strip() == "NY=元大台灣50ETF"
-    i = out.index(_line(out, "官方 1,000 / 存檔 100"))
+    i = out.index(_line(out, "官方 1,000 / 本地 100"))
     assert out[i].endswith("— 1 檔:") and out[i + 1].strip() == "SR=小型元大台灣50ETF"
-    assert "下一次每日抓取會重產" in _line(out, "※ 規則本身與官方一致")
-
-
-def test_report_rule_itself_wrong():
-    """規則 (scrape.lot_shares 看契約名稱) 自己就跟官方不同 —— 例如期交所掛了一檔名稱裡沒有「ETF」的 ETF 期貨。
-    這是要改程式的訊號: 列出是哪幾檔、規則算成多少, 而且不能印「等下一次每日抓取就好」那一行。"""
-    off = _official()
-    rank = _same_rank(off)
-    rank["UR"]["name"] = "統一FANG+期貨"                          # 假設名稱沒有 ETF 三個字 → 規則會當成個股
-    rank["UR"]["shares"] = scrape.lot_shares(rank["UR"]["name"])  # 每日抓取照規則寫進 rank.json
-    assert rank["UR"]["shares"] == 2000
-    out = audit.list_report(off, "2026/12/17", _same_local(off), "2026/12/23", rank, "ok (11 檔)")
-    assert _line(out, "每口股數 — 程式的規則").endswith(": 1 檔")
-    i = out.index(_line(out, "官方 10,000 / 規則 2,000"))
-    assert out[i].endswith("— 1 檔:") and out[i + 1].strip() == "UR=統一FANG+ETF"
-    assert _line(out, "每口股數 — rank.json").endswith(": 1 檔")
-    i = out.index(_line(out, "官方 10,000 / 存檔 2,000"))
-    assert out[i + 1].strip() == "UR=統一FANG+ETF"
-    assert not any("規則本身與官方一致" in l for l in out)
 
 
 def test_report_without_official_or_rank():

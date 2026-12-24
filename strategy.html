@@ -251,7 +251,7 @@ function drawCap(){
     ["目前完整部位("+p.n+"檔)","名目 "+money(p.notional),"保證金 "+money(p.margin)]
   ].map(([k,a,c])=>`<div class="box"><div class="k">${k}</div><div class="v">${a} <small>/ ${c}</small></div></div>`).join("");
   $("#caphint").innerHTML="「至少要準備多少錢」指<b>目前完整部位的保證金</b>約 "+money(p.margin)+
-    "(要維持策略需同時持有目前 "+p.n+" 檔)。各檔以「單口名目盡量相等」計算最少口數,最貴的無小型標的設為基準;有小型契約者一律用小型(個股 100 股、ETF 期貨 1,000 受益權單位)計算以降低門檻。各檔等權,不做加減碼。";
+    "(要維持策略需同時持有目前 "+p.n+" 檔)。各檔以「單口名目盡量相等」計算最少口數,最貴的無小型標的設為基準;有小型契約者一律用小型(100股)計算以降低門檻。各檔等權,不做加減碼。";
 }
 function legTable(rows){
   if(!rows.length) return '<div class="empty">今日無新進場</div>';

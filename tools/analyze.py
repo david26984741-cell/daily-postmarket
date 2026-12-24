@@ -5,8 +5,7 @@
 
 流程:
   1. 讀取 個股期貨大額交易人淨部位 與 現股收盤價 (經 datastore; 2026/12 起為一天一檔)
-  2. 以「現股 (sid)」為單位合併本尊與小型契約 (小型每口 100 股 = 0.05 個標準口;
-     小型 ETF 期貨每口 1,000 受益權單位 = 0.1 個標準口 — 每口單位見 scrape.lot_shares)
+  2. 以「現股 (sid)」為單位合併本尊與小型契約 (小型每口 100 股 = 0.05 個標準口)
   3. 建立特徵 (以 60 日滾動波動標準化) 與 T+1..T+20 前瞻報酬
   4. 三層檢驗: 每日橫斷面 IC → 五分位分組 → 逐年 walk-forward 梯度提升樹
   5. 預先固定的六條規則做歷史驗證 (全樣本 + 2024 後樣本外), 並輸出今日訊號
@@ -21,7 +20,6 @@ import pandas as pd
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE)
 import datastore                                    # noqa: E402
-import scrape                                       # noqa: E402  (lot_shares: 每口股數 / 受益權單位)
 
 DATA = datastore.DATA
 HORIZONS = [1, 2, 3, 4, 5, 10, 15, 20]
@@ -49,9 +47,8 @@ def build_panel():
         name = str(doc.get("name", ""))
         if not sid:
             continue
-        mini = scrape.is_mini_fut(name)
-        # 小型契約折算成本尊的口數: 個股 100 / 2,000 = 0.05; ETF 期貨 1,000 / 10,000 = 0.1 (2026/12/24 以前一律 0.05)
-        w = scrape.lot_shares(name) / scrape.lot_shares(name, mini=False)
+        mini = name.startswith("小型")
+        w = 0.05 if mini else 1.0
         if not mini:
             disp[sid] = {"code": code, "name": name.replace("期貨", "")}
         for d, rr in doc.get("records", {}).items():
