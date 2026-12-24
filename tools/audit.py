@@ -422,16 +422,30 @@ def list_report(official, asof, local, rank_date, rank, day_status=""):
     out.append("    本地清單缺證券代號、官方有 (可照官方補): " + (", ".join(blank) if blank else "無"))
 
     if rank:
-        groups = {}
-        for c in sorted(set(official) & set(rank)):
-            mine = rank[c].get("shares")
-            if mine is not None and mine != official[c]["shares"]:
-                groups.setdefault((official[c]["shares"], mine), []).append(f"{c}={_off_name(official[c])}")
-        n = sum(len(v) for v in groups.values())
-        out.append("    每口股數 (rank.json 的 shares; 金額 / 規模用它算) 與官方不同: " + (f"{n} 檔" if n else "無"))
-        for (theirs, mine), items in sorted(groups.items(), reverse=True):
-            out.append(f"      官方 {theirs:,} / 本地 {mine:,} — {len(items)} 檔:")
-            out += _wrap(items)
+        # 每口股數 / 受益權單位, 兩件事分開看:
+        #   規則 = scrape.lot_shares(契約名稱) — 程式「現在」會算出什麼 (排行、策略追蹤、回測、個股頁都是同一條規則)
+        #   存檔 = rank.json 裡已經存的 shares — 上一次每日抓取寫的; 規則剛改過、還沒有新的每日抓取時它會慢一班
+        both_r = sorted(set(official) & set(rank))
+
+        def shares_diff(head, mine_of, label):
+            groups = {}
+            for c in both_r:
+                mine = mine_of(c)
+                if mine is not None and mine != official[c]["shares"]:
+                    groups.setdefault((official[c]["shares"], mine), []).append(f"{c}={_off_name(official[c])}")
+            n = sum(len(v) for v in groups.values())
+            out.append(f"    {head} 與官方不同: " + (f"{n} 檔" if n else "無"))
+            for (theirs, mine), items in sorted(groups.items(), reverse=True):
+                out.append(f"      官方 {theirs:,} / {label} {mine:,} — {len(items)} 檔:")
+                out.extend(_wrap(items))
+            return n
+
+        n_rule = shares_diff(f"每口股數 — 程式的規則 (scrape.lot_shares 看契約名稱; {len(both_r)} 檔逐一比對)",
+                             lambda c: scrape.lot_shares(rank[c].get("name")), "規則")
+        n_file = shares_diff("每口股數 — rank.json 裡存的 shares (排行 / 篩選器 / 報告的金額用它算)",
+                             lambda c: rank[c].get("shares"), "存檔")
+        if n_file and not n_rule:
+            out.append("        ※ 規則本身與官方一致 — rank.json 是規則修改之前產生的, 下一次每日抓取會重產")
     return out
 
 

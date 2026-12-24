@@ -38,8 +38,9 @@ CACHE = "/tmp/chips_base.pkl"
 # data/stocks/<代號>.json 那種全史檔已不在版控裡; datastore 兩種格式都讀得懂)。
 sys.path.insert(0, REPO)
 import datastore  # noqa: E402
+import scrape     # noqa: E402  (lot_shares: 每口股數 / 受益權單位)
 
-_NAMES = {}       # 商品名稱 (判斷小型契約用), 由 _read_chips 順手記下
+_NAMES = {}       # 商品名稱 (判斷小型 / ETF 契約用), 由 _read_chips 順手記下
 
 # 九種族群: (族群, 檔位)
 FAMILIES = ["交易人", "特定法人", "自然人", "主力"]
@@ -204,11 +205,12 @@ def build():
     amt = frame("amt")     # 現貨成交金額
     lock = frame("lock").fillna(False).astype(bool)
 
-    # 每口股數: 商品名稱開頭「小型」= 100 股,其餘 2000 股
+    # 每口股數 / 受益權單位: 個股 2000、小型 100; ETF 期貨 10000、小型 ETF 1000 (由商品名稱判斷, 見 scrape.lot_shares)。
+    # 2026/12/24 以前這裡只分「小型 100 / 其餘 2000」, ETF 期貨的規模因此只有實際的 1/5 (小型 ETF 1/10) ——
+    # 那之前跑出來的回測 (池子每日剔除規模最小 40%) 是用舊算法。
     shares_per_lot = {}
     for c in codes:
-        nm = _NAMES.get(c, "")
-        shares_per_lot[c] = 100 if nm.startswith("小型") else 2000
+        shares_per_lot[c] = scrape.lot_shares(_NAMES.get(c, ""))
     spl = pd.Series(shares_per_lot)
 
     # 股期規模(元) 必須用「原始收盤」,還原價不是真實價格

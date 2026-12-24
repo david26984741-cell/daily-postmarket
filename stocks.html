@@ -42,7 +42,7 @@
     <label class="ck" title="該股期對應現股的日K(開高低收),紅漲綠跌"><input type="checkbox" id="gK" checked><span>K棒(股價)</span></label>
     <label class="ck" title="未平倉淨部位 = 買方 − 賣方(口),紅=淨多、綠=淨空"><input type="checkbox" id="gArea" checked><span>區域圖(淨部位)</span></label>
     <label class="ck" title="淨部位與前一交易日的差,紅柱=增加、綠柱=減少"><input type="checkbox" id="gBar" checked><span>柱狀圖(每日增減)</span></label>
-    <label class="ck" title="以近月收盤價換算:持有規模=淨部位×價格×每口股數(小型100股、一般2,000股),顯示於各面板標題"><input type="checkbox" id="gAmt" checked><span>持有規模</span></label>
+    <label class="ck" title="以近月收盤價換算:持有規模=淨部位×價格×每口股數(一般 2,000 股、小型 100 股;ETF 期貨 10,000 受益權單位、小型 ETF 期貨 1,000),顯示於各面板標題"><input type="checkbox" id="gAmt" checked><span>持有規模</span></label>
     <span class="tlabel" style="margin-left:10px">每列</span>
     <select id="cols">
       <option value="1">1 檔</option>
@@ -95,6 +95,14 @@
   $("#dchip").innerHTML = idx.latest_date? `資料日期 <b>${idx.latest_date}</b> · 共 ${(idx.stocks||[]).length} 檔${UPDATE_NOTE}`:"";
   const stocks=idx.stocks||[];
   const byCode={}; stocks.forEach(s=>byCode[s.code]=s);
+
+  // 每口的股數 / 受益權單位 (期交所契約規格): 個股期貨 2,000 股、小型 100 股; ETF 期貨 10,000 受益權單位、小型 ETF 期貨 1,000。
+  // 與 scrape.py 的 lot_shares() 是同一條規則 (只看契約名稱: 開頭是不是「小型」、裡面有沒有「ETF」) ——
+  // 改其中一邊要一起改, test_lot_shares.py 會拿這個函式跟 Python 那邊逐個名稱比對。
+  function lotShares(name){
+    const n=String(name||""), mini=n.startsWith("小型"), etf=n.toUpperCase().includes("ETF");
+    return etf ? (mini?1000:10000) : (mini?100:2000);
+  }
 
   const dl=$("#stocklist");
   stocks.forEach(s=>{ const o=el("option"); o.value=`${s.code}  ${s.name}  ${s.sid||""}`; dl.appendChild(o); });
@@ -539,8 +547,8 @@
         }catch(e){ cw.appendChild(el("div","warn","K棒載入失敗:"+e.message)); }
       }
 
-      // ---- 金額換算 (淨部位×現股收盤×每口股數; 小型100股、一般2,000股) ----
-      const shares=(s.name||"").startsWith("小型")?100:2000;
+      // ---- 金額換算 (淨部位×收盤價×每口股數; 一般 2,000 股、小型 100 股, ETF 期貨 10,000 受益權單位、小型 ETF 1,000) ----
+      const shares=lotShares(s.name);
       let priceLast=null; if(KC){ for(let i=KC.length-1;i>=0;i--){ if(KC[i]!=null){ priceLast=KC[i]; break; } } }
       const showAmt=$("#gAmt").checked && priceLast!=null;
       const fAmt=v=>{ const a=Math.abs(v); const sign=v<0?"-":"+";
