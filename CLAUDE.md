@@ -35,7 +35,7 @@ https://david26984741-cell.github.io/daily-postmarket/
 
 | 檔案 | 用途 | 排程/觸發 | concurrency group |
 |---|---|---|---|
-| daily.yml | 每日抓取(單一 job:精簡 checkout → `tools/daily.py` → commit;例行執行會先回頭補最近 10 個交易日沒抓齊的日子;跑完同時觸發 report.yml、deploy.yml、exright_daily.yml) | 台北 15:35 主班次、21:35 備援、16~20/22~23 點 :05 補位(資料齊全即略過)(週一~五);另有外部定時觸發 15:35 / 17:35 / 21:35(見已知注意事項);可手動指定日期;`dry_run=yes` = 照常抓但**不推任何東西**:比對重抓結果與現有資料、再抓一次確認沒有檔案被改動、把變更照正式流程收成 commit(安全檢查照跑)但不 push | daily-postmarket |
+| daily.yml | 每日抓取(單一 job:精簡 checkout → `tools/daily.py` → commit;例行執行會先回頭補最近 10 個交易日沒抓齊的日子;跑完同時觸發 report.yml、deploy.yml、exright_daily.yml) | 台北 15:00 主班次、21:35 備援、16~20/22~23 點 :05 補位(資料齊全即略過)(週一~五);另有外部定時觸發 15:35 / 17:35 / 21:35(見已知注意事項);可手動指定日期;`dry_run=yes` = 照常抓但**不推任何東西**:比對重抓結果與現有資料、再抓一次確認沒有檔案被改動、把變更照正式流程收成 commit(安全檢查照跑)但不 push | daily-postmarket |
 | deploy.yml | 網站部署(**唯一的部署者**;main 的 commit 沒變就略過;git 物件有快取, 平常只下載差異) | 會寫資料的 workflow 跑完自動 + 手動(手動一律部署;`dry_run=yes` = 只組站做檢查, 不部署) | daily-postmarket-deploy |
 | report.yml | 每日股期報告 Email(10 張附圖) | daily.yml 跑完自動 + 手動(force=yes 強制重寄;`dry_run=yes` = 只產圖不寄信) | daily-postmarket-report |
 | exright_daily.yml | 除權息當月增量 + 重算還原因子 | daily.yml / kline.yml / repair.yml 跑完自動(main 沒變就略過)+ 手動 | daily-postmarket-exright |
@@ -427,7 +427,7 @@ https://david26984741-cell.github.io/daily-postmarket/
 
 ### 2026/07/19(家用電腦)— 每日股期報告(Email)
 - 新增 `tools/report.py` + workflow `report.yml`:每日盤後抓取**成功**跑完就自動寄出篩選報告。
-  觸發用 `workflow_run`(事件觸發, 非定時輪詢), 所以 15:35 主班次、21:35 備援、手動 Run workflow
+  觸發用 `workflow_run`(事件觸發, 非定時輪詢), 所以 15:00 主班次、21:35 備援、手動 Run workflow
   都會在約 1 分鐘內寄出; 同一資料日期用 actions/cache 防重複(主班次+備援不會各寄一封)。
   手動觸發可填 force=yes 強制重寄(測試用)。
 - 篩選公式與 screener.html 完全一致(同讀 data/rank.json), 條件寫在 report.py 頂端常數區
@@ -946,7 +946,7 @@ https://david26984741-cell.github.io/daily-postmarket/
   **規則(給 Claude, 不是給使用者):`data/` 底下一律不要手動 commit。**
   這是機器人每天在寫的地盤, 手動插一腳就會製造出「兩個版本要合併」的局面,
   而 rank.json 是多行 JSON, git 會安靜地把兩邊拼起來。
-  加了新欄位想馬上看到效果 → **等下一輪排程**(平日 15:35 / 21:35), 不要自己重算。
+  加了新欄位想馬上看到效果 → **等下一輪排程**(平日 15:00 / 21:35), 不要自己重算。
   使用者從來沒有手動重算過, 這個風險 100% 是 Claude 自己為了省時間製造的。
   例外:排程壞掉且使用者明確要求即時補資料時才做, 做完必須重新讀檔驗證, 不要相信合併結果。
 - **`rolled()` 改為保守判定**:`nmon` 或 `nmon_prev` **缺漏時也視為不可比**。
@@ -1735,3 +1735,8 @@ PR #1 合併(10:36 台北)→ 每日抓取 #435 完成資料搬遷(commit `7c191
     那個分支的那個 commit 之後若還要用, 得先把 main 併進去處理衝突 —— 留哪一份由使用者決定。
 11. (順帶看到, 沒有處理)GitHub 的 API 裡有一個 2026/10/22 的排程 run「每日盤後資料抓取與部署 #254」一直顯示 `in_progress`
     (建立之後 7 秒就沒有再更新過)。它沒有擋住之後的執行(例:#435、#436 都照常跑完), 但用 `status=in_progress` 查「現在有沒有在跑的」會查到它。
+
+### 2026/12/24(Claude 雲端 session)— 主班次改為台北 15:00
+- daily.yml 主班次 cron 由 `35 7 * * 1-5`(台北 15:35)改為 `0 7 * * 1-5`(台北 15:00);「這班要不要跑」比對字串同步改為 `0 7 * * 1-5`。
+- 風險:15:00 時證交所三大法人現貨(BFI82U)可能尚未公布, 此班可能抓到不完整資料(`retry` 標記與 21:35 備援 / 補位班次會補齊)。
+- 外部定時觸發(15:35 / 17:35 / 21:35)與 GitHub 備援(21:35)未動。報告、快報等程式註解中仍寫「15:35 主班次」的文字未改(只是註解)。
