@@ -1416,7 +1416,8 @@ large_fut_index 會長到約 40 MB 並且每天陪著重寫。前端目前尚未
 從來不存在, 每次都只印「無法取得官方清單」(12/23 那一節列為已知限制)。
 分支 `claude/great-faraday-553gee`:開工時 PR #1 還沒合併, 所以從它的分支(`claude/focused-allen-in6yi6`)開出來;
 作業途中 PR #1 合併了, 之後把合併後的 main 併進這個分支(一般的合併, 沒有 force push)。
-**這個分支還沒有合併進 main, 也沒有開 PR** —— 合併之前, main 上的「資料稽核」第 1 段照舊只印「無法取得官方清單」。
+使用者要求後開了 **PR #2**(https://github.com/david26984741-cell/daily-postmarket/pull/2;寫這一行時還沒合併)——
+合併之前, main 上的「資料稽核」第 1 段照舊只印「無法取得官方清單」。沒有任何 workflow 會被 PR 或合併觸發(實測:15 個 workflow 的觸發條件只有排程、手動、workflow_run)。
 相對 main 只多 5 個檔的變更(`scrape.py`、`tools/audit.py`、`audit.yml`、`test_stock_list.py`、本檔);
 沒有改動 `data/` 底下任何檔案(併進來的 `data/` 與 main 逐檔相同)。
 
