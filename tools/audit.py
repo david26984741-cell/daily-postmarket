@@ -5,7 +5,8 @@
   1. 期交所官方的股票期貨清單 (scrape.STOCK_LIST) 有幾檔?跟我們手上的兩份清單比:
        · data/rank.json  (最新一天實際抓到部位的契約) — 官方有、這裡沒有 = 漏抓的訊號
        · data/stock_map.json (歷來抓到過的契約, 含已下市) — 官方沒有的 = 已下市
-     並核對證券代號、每口股數。
+     並核對證券代號、每口股數 (rank.json 的 shares), 以及「每口單位的判斷規則」(contracts.lot_size ——
+     每日抓取不讀這張清單頁, 每口單位是從名稱 / 證券代號推出來的, 這裡拿官方的值逐檔對一遍)。
   2. 當日 largeTraderFut CSV 裡有哪些商品代碼「不在」個股清單中?(確認沒有個股被誤刪)
   3. 個股期貨部位 每檔的歷史涵蓋:首筆日期、末筆日期、筆數。
      並列出「完整」(等於全期間交易日數) 與「不完整」(中途才掛牌或曾停牌) 的檔數與清單。
@@ -20,6 +21,7 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE)
 import net
 import scrape
+import contracts
 
 
 def probe_fkline_zip(date_slash):
@@ -432,6 +434,55 @@ def list_report(official, asof, local, rank_date, rank, day_status=""):
         for (theirs, mine), items in sorted(groups.items(), reverse=True):
             out.append(f"      官方 {theirs:,} / 本地 {mine:,} — {len(items)} 檔:")
             out += _wrap(items)
+    out += rule_report(official, rank)
+    return out
+
+
+def rule_report(official, rank):
+    """「每口單位的判斷規則」跟官方清單逐檔比對要印的幾行。
+
+    每日抓取不讀官方清單頁: rank.json 的 shares (以及個股頁、策略追蹤、回測用的每口單位) 是 contracts.lot_size()
+    從商品名稱與證券代號推出來的。這裡餵給規則的是**我們自己手上的**名稱與證券代號 —— 最新排行那一列
+    (scrape._rank_row 算 shares 用的就是這兩個), 所以連「名稱開頭是不是小型」也一起驗到;
+    最新排行沒有的契約 (剛掛牌、還沒抓到) 才退回官方的簡稱與證券代號。
+
+    規則是「名稱那一條 或 證券代號那一條」; 兩條各自單獨用對不對也印出來 ——
+    其中一條開始出錯 (只剩另一條撐著) 的時候, 在整條規則出錯之前就看得到。"""
+    def lot(etf, mini):
+        return ((contracts.ETF_MINI_LOT if mini else contracts.ETF_LOT) if etf
+                else (contracts.STOCK_MINI_LOT if mini else contracts.STOCK_LOT))
+
+    wrong, by_name, by_sid, borrowed = {}, [], [], 0
+    for c in sorted(official):
+        r = rank.get(c) or {}
+        if r.get("name"):
+            name, sid = str(r["name"]), str(r.get("sid") or "")
+        else:
+            name, sid, borrowed = _off_name(official[c]) + "期貨", official[c]["sid"], borrowed + 1
+        theirs = official[c]["shares"]
+        tag = f"{c}={name}({sid or '沒有證券代號'})"
+        mine = contracts.lot_size(name, sid)
+        if mine != theirs:
+            wrong.setdefault((theirs, mine), []).append(tag)
+        mini = contracts.is_mini(name)
+        if lot(contracts.etf_by_name(name), mini) != theirs:
+            by_name.append(tag)
+        if lot(contracts.etf_by_sid(sid), mini) != theirs:
+            by_sid.append(tag)
+
+    n = sum(len(v) for v in wrong.values())
+    out = [f"    每口單位的判斷規則 (contracts.lot_size: 由名稱 / 證券代號推, 每日抓取靠它、不讀這張清單) — "
+           f"{len(official)} 檔逐一比對, 與官方不同: " + (f"{n} 檔" if n else "無")]
+    for (theirs, mine), items in sorted(wrong.items(), reverse=True):
+        out.append(f"      官方 {theirs:,} / 規則 {mine:,} — {len(items)} 檔:")
+        out += _wrap(items)
+    if n:
+        out.append("        ※ 規則認不得的契約規格 → 改 contracts.py 與 stocks.html 的 lotSize() (contracts.py 檔頭有說明), 之後的每日抓取會重建 rank.json")
+    for label, items in (("只看名稱 (…ETF期貨)", by_name), ("只看證券代號 (00 開頭)", by_sid)):
+        out.append(f"      {label} 會判錯的: " + (f"{len(items)} 檔" if items else "無"))
+        out += _wrap(items)
+    if borrowed:
+        out.append(f"      (其中 {borrowed} 檔最新排行沒有, 用的是官方的簡稱與證券代號)")
     return out
 
 

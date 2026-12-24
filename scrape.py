@@ -34,6 +34,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import net
 import datastore
+import contracts
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA = datastore.DATA
@@ -1477,6 +1478,10 @@ def _spot_turnover(recs_map, latest, n=5):
 def _rank_row(doc, latest, stock_map, spot=None, fk=None):
     """單一個股期貨的排行原始資料 (口數與前一日口數, 以及現股收盤價/每口股數)。
 
+    shares = 一口是幾股 (ETF 期貨 = 幾個受益權單位): 個股 2,000 / 小型 100 / ETF 10,000 / 小型 ETF 1,000,
+             由 contracts.lot_size() 從名稱與證券代號判斷 (不讀期交所的清單頁; 「資料稽核」第 1 段會拿官方清單來對)。
+             前端 (rank / screener / strategy 頁) 與報告算金額、規模都讀這一欄。
+
     doc  = {"code","name","sid","records":{日期: 4 列}} — 至少要有 latest 與它之前最近的一天
     spot = 現股日K {日期: [開,高,低,收,量]}; fk = 股期日K。只需要 latest 往回約 30 筆
            (_rank_all 會剛好準備這麼多); 不給就自己去讀該檔全史 (單檔查詢用, 慢)。"""
@@ -1501,7 +1506,7 @@ def _rank_row(doc, latest, stock_map, spot=None, fk=None):
     code = doc.get("code")
     info = stock_map.get(code, {})
     name = doc.get("name") or info.get("short") or code
-    mini = str(name).startswith("小型")
+    mini = contracts.is_mini(name)
     sid = doc.get("sid") or info.get("sid", "")
 
     if spot is None:
@@ -1521,7 +1526,7 @@ def _rank_row(doc, latest, stock_map, spot=None, fk=None):
     # samt5: 現貨近五日均成交金額 (元) — 策略頁篩選器「股期規模 ÷ 現貨成交金額」的分母
     samt5 = _spot_turnover(spot, latest) if spot else None
     return {"code": code, "name": name, "sid": sid, "mini": mini,
-            "shares": 100 if mini else 2000, "price": price, "price_prev": price_prev,
+            "shares": contracts.lot_size(name, sid), "price": price, "price_prev": price_prev,
             "fprice": fprice, "fprice_prev": fprice_prev, "prev_date": prev,
             "main": net(a0), "main_prev": net(b0),
             "inst": net(a1), "inst_prev": net(b1),

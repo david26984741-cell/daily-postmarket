@@ -3,7 +3,8 @@
 """
 期交所「股票期貨、選擇權交易標的」清單頁的離線測試 (不連線):
   · scrape.parse_stock_list / stock_list_asof —— 頁面解析
-  · tools/audit.list_report                    —— 「資料稽核」第 1 段要印的內容
+  · tools/audit.list_report / rule_report      —— 「資料稽核」第 1 段要印的內容
+    (含「每口單位的判斷規則」contracts.lot_size 跟官方清單的逐檔比對; 規則本身的測試在 test_contracts.py)
 
 PAGE 是真實頁面的一小段, 不是照想像寫的:
 2026/12/24 在 GitHub runner 上用 `tools/audit.py --probe-list` 把 https://www.taifex.com.tw/cht/2/stockLists
@@ -557,7 +558,8 @@ def _same_local(off):
 
 
 def _same_rank(off):
-    return {c: {"code": c, "name": audit._off_name(o) + "期貨", "shares": o["shares"]} for c, o in off.items()}
+    return {c: {"code": c, "name": audit._off_name(o) + "期貨", "sid": o["sid"], "shares": o["shares"]}
+            for c, o in off.items()}
 
 
 def test_report_all_match():
@@ -569,6 +571,8 @@ def test_report_all_match():
                  "證券代號 (11 檔逐一比對) 與官方不同", "本地清單缺證券代號、官方有", "每口股數"):
         assert _line(out, head).endswith(": 無"), _line(out, head)
     assert _line(out, "本地清單有、官方沒有").endswith("0 檔 — 其中已下市 (最新排行也沒有) 0 檔")
+    assert _line(out, "每口單位的判斷規則").endswith("— 11 檔逐一比對, 與官方不同: 無")
+    assert _line(out, "只看名稱").endswith(": 無") and _line(out, "只看證券代號").endswith(": 無")
     assert not any("※" in l for l in out)
 
 
@@ -583,7 +587,7 @@ def test_report_differences():
     rank = _same_rank(off)
     del rank["VY"], rank["UJ"], rank["UR"]                       # 初版: ETF 期貨還沒進來
     rank["RM"] = {"code": "RM", "name": "富邦媒期貨", "shares": 2000}
-    rank["NY"]["shares"], rank["SR"]["shares"] = 2000, 100       # 現行程式的算法: 只分 2000 / 100
+    rank["NY"]["shares"], rank["SR"]["shares"] = 2000, 100       # 2026/12/24 以前的算法 (只分 2000 / 100) 留在 rank.json 裡的值
     out = audit.list_report(off, "2026/12/24", local, "2026/12/23", rank, "ok (9 檔) · 初版, 另 2 檔未更新")
 
     assert out[0] == "[1] 官方標的 11 檔 / 本地清單 12 檔"
@@ -607,6 +611,59 @@ def test_report_differences():
     assert out[i].endswith("— 1 檔:") and out[i + 1].strip() == "NY=元大台灣50ETF"
     i = out.index(_line(out, "官方 1,000 / 本地 100"))
     assert out[i].endswith("— 1 檔:") and out[i + 1].strip() == "SR=小型元大台灣50ETF"
+    # 判斷規則那一行比的是「名稱 / 證券代號 → 每口單位」, 跟 rank.json 裡存的 shares 是新是舊無關:
+    # 上面 NY / SR 的 shares 還是舊值, 規則照樣全部吻合; 最新排行沒有的 3 檔改用官方的簡稱與證券代號
+    assert _line(out, "每口單位的判斷規則").endswith("— 11 檔逐一比對, 與官方不同: 無")
+    assert _line(out, "(其中 3 檔最新排行沒有").endswith("用的是官方的簡稱與證券代號)")
+
+
+def test_rule_report():
+    """「每口單位的判斷規則」那幾行: 規則 (contracts.lot_size) 對官方的每口單位, 逐檔比。"""
+    off = _official()
+    rank = _same_rank(off)
+    ok = audit.rule_report(off, rank)
+    assert len(ok) == 3 and ok[0].endswith("— 11 檔逐一比對, 與官方不同: 無")
+    assert audit.list_report(off, "", _same_local(off), "2026/12/23", rank)[-3:] == ok      # 接在第 1 段最後
+
+    # 名稱那一條失靈 (名稱沒有 ETF 尾綴), 證券代號那一條補上 → 整條規則仍然對, 但看得到名稱那一條出事了
+    rank = _same_rank(off)
+    rank["NY"]["name"] = "元大台灣50期貨"
+    out = audit.rule_report(off, rank)
+    assert out[0].endswith("與官方不同: 無")
+    assert _line(out, "只看名稱").endswith(": 1 檔") and _line(out, "只看證券代號").endswith(": 無")
+    assert out[out.index(_line(out, "只看名稱")) + 1].strip() == "NY=元大台灣50期貨(0050)"
+
+    # 證券代號那一條失靈 (還沒反查到), 名稱那一條補上
+    rank = _same_rank(off)
+    rank["UJ"]["sid"] = ""
+    out = audit.rule_report(off, rank)
+    assert out[0].endswith("與官方不同: 無")
+    assert _line(out, "只看名稱").endswith(": 無") and _line(out, "只看證券代號").endswith(": 1 檔")
+    assert out[out.index(_line(out, "只看證券代號")) + 1].strip() == "UJ=群益ESG投等債20+ETF期貨(沒有證券代號)"
+
+    # 兩條都失靈 → 整條規則錯: 要列出是哪一檔、官方多少、規則算成多少
+    rank = _same_rank(off)
+    rank["NY"]["name"], rank["NY"]["sid"] = "元大台灣50期貨", ""
+    rank["SR"]["name"] = "元大台灣50ETF期貨"                    # 小型的名稱少了「小型」
+    rank["QE"]["name"] = "國巨期貨"
+    out = audit.rule_report(off, rank)
+    assert out[0].endswith("— 11 檔逐一比對, 與官方不同: 3 檔")
+    for head, item in (("官方 10,000 / 規則 2,000", "NY=元大台灣50期貨(沒有證券代號)"),
+                       ("官方 1,000 / 規則 10,000", "SR=元大台灣50ETF期貨(0050)"),
+                       ("官方 100 / 規則 2,000", "QE=國巨期貨(2327)")):
+        i = out.index(_line(out, head))
+        assert out[i].endswith("— 1 檔:") and out[i + 1].strip() == item
+    assert sum("※" in l for l in out) == 1 and "contracts.py" in _line(out, "※")
+
+    # 官方出現規則不認得的規格 (假設某檔改成每口 5,000): 一定要被列出來
+    off2 = {c: dict(o) for c, o in off.items()}
+    off2["MY"]["shares"] = 5000
+    out = audit.rule_report(off2, _same_rank(off))
+    assert out[0].endswith("與官方不同: 1 檔") and _line(out, "官方 5,000 / 規則 2,000")
+
+    # 讀不到 rank.json: 全部用官方自己的簡稱與證券代號 (至少驗到「是不是 ETF 期貨」那一半), 並講明
+    out = audit.rule_report(off, {})
+    assert out[0].endswith("與官方不同: 無") and _line(out, "(其中 11 檔最新排行沒有")
 
 
 def test_report_without_official_or_rank():
