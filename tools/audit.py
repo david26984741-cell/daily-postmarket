@@ -2,18 +2,23 @@
 # -*- coding: utf-8 -*-
 """
 資料稽核 — 回答三件事:
-  1. 期交所官方標的清單有幾檔?與 data/stock_map.json 是否一致?(有無新掛牌被漏掉)
+  1. 期交所官方的股票期貨清單 (scrape.STOCK_LIST) 有幾檔?跟我們手上的兩份清單比:
+       · data/rank.json  (最新一天實際抓到部位的契約) — 官方有、這裡沒有 = 漏抓的訊號
+       · data/stock_map.json (歷來抓到過的契約, 含已下市) — 官方沒有的 = 已下市
+     並核對證券代號、每口股數。
   2. 當日 largeTraderFut CSV 裡有哪些商品代碼「不在」個股清單中?(確認沒有個股被誤刪)
   3. 個股期貨部位 每檔的歷史涵蓋:首筆日期、末筆日期、筆數。
      並列出「完整」(等於全期間交易日數) 與「不完整」(中途才掛牌或曾停牌) 的檔數與清單。
 
 用法: python tools/audit.py [--date 2026/07/08]
+      python tools/audit.py --probe-list      # 第 1 段印「無法取得官方清單」時: 看清單頁現在的實際格式
 """
 import os, sys, json, argparse
 from collections import Counter
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE)
+import net
 import scrape
 
 
@@ -121,12 +126,326 @@ def probe_daily_all(date_slash):
             print(f"         標題: {lines[0][:110]}")
 
 
+def _raw_get(url, headers, timeout=40):
+    """直接用 urllib 抓一次 (不經 net.request): 探測要看的是 HTTP 狀態、回應標頭與「還沒解碼」的位元組,
+    連線層只回解碼後的文字。回傳 (狀態碼, 最後落在哪個網址, 標頭, 解壓後的位元組, 傳輸時的大小)。"""
+    import gzip, zlib, urllib.request, urllib.error
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        r = urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        r = e                                    # 4xx / 5xx 也有內容可以看 (擋駕頁長什麼樣)
+    with r:
+        raw = r.read()
+        status = getattr(r, "status", None) or getattr(r, "code", 0)
+        final, hdr = r.geturl(), r.headers
+    wire = len(raw)
+    enc = (hdr.get("Content-Encoding") or "").lower()
+    if "gzip" in enc:
+        raw = gzip.decompress(raw)
+    elif "deflate" in enc:
+        try:
+            raw = zlib.decompress(raw)
+        except zlib.error:
+            raw = zlib.decompress(raw, -zlib.MAX_WBITS)
+    return status, final, hdr, raw, wire
+
+
+def _table_spans(html):
+    """每個 <table> 在原始 HTML 裡的 (起, 迄) 位置, 順序與 scrape.html_tables() 相同 (依開始標籤出現的先後)。"""
+    import re
+    spans, stack = [], []
+    for m in re.finditer(r"<table\b|</table\s*>", html, re.I):
+        if m.group(0)[1] != "/":
+            spans.append([m.start(), len(html)])
+            stack.append(len(spans) - 1)
+        elif stack:
+            spans[stack.pop()][1] = m.end()
+    return spans
+
+
+def probe_stock_list():
+    """探測期交所「股票期貨、選擇權交易標的」頁 (scrape.STOCK_LIST) 現在實際長什麼樣。只讀, 不寫任何檔。
+
+    第 1 段的「官方清單」就是從這一頁解析出來的。期交所改版 → 解析落空 → 第 1 段只剩一行警告;
+    這時用這個旗標看清楚: HTTP 狀態、編碼、有幾張表、每張表幾列幾欄、表頭、前幾列的原始 HTML
+    (用 repr 印, 換行與空白原樣看得到), 以及頁面是不是改成分頁 / 用 JavaScript 載入
+    (那樣 HTML 裡不會有整張表, 要另外找它實際呼叫的資料位址)。
+    在 GitHub 上: 「資料稽核」workflow 的 probe_list 填 yes。"""
+    import re
+    url = scrape.STOCK_LIST
+    print(f"\n[L] 期交所股票期貨標的清單頁 格式探測\n    {url}")
+
+    def show(s, cap=2600):
+        r = repr(s)
+        return r if len(r) <= cap else r[:cap] + f" …(共 {len(r)} 字, 以下省略)"
+
+    # ---- 1. 回應本身 ----
+    try:
+        status, final, hdr, raw, wire = _raw_get(url, {"User-Agent": scrape.BROWSER_UA,
+                                                       "Accept-Encoding": "gzip",
+                                                       "Accept-Language": "zh-TW,zh;q=0.9"})
+    except Exception as e:
+        print(f"    連線失敗: {type(e).__name__}: {e}")
+        return 1
+    print(f"    HTTP {status}" + (f"  (轉址後: {final})" if final != url else ""))
+    for k in ("Content-Type", "Content-Encoding", "Content-Length", "Last-Modified", "Cache-Control", "Server"):
+        if hdr.get(k):
+            print(f"    {k}: {hdr.get(k)}")
+    print(f"    傳輸 {wire:,} bytes → 解壓後 {len(raw):,} bytes")
+
+    # ---- 2. 編碼 ----
+    m1 = re.search(r"charset=([\w-]+)", hdr.get("Content-Type") or "", re.I)
+    m2 = re.search(rb"<meta[^>]+charset=[\"']?([\w-]+)", raw[:8192], re.I)
+    print(f"    編碼: 標頭宣告 {m1.group(1) if m1 else '(沒寫)'} / <meta> 宣告 "
+          f"{m2.group(1).decode('ascii', 'replace') if m2 else '(沒寫)'}")
+    okenc = []
+    for enc in ("utf-8", "cp950"):
+        try:
+            raw.decode(enc)
+            okenc.append(enc)
+            print(f"    以 {enc} 嚴格解碼: 成功")
+        except UnicodeDecodeError as e:
+            print(f"    以 {enc} 嚴格解碼: 失敗 (第 {e.start} 個位元組起 {raw[e.start:e.start + 8]!r})")
+    use = "utf-8" if "utf-8" in okenc or not okenc else okenc[0]
+    html = raw.decode(use, errors="replace")
+    print(f"    以下用 {use} 解碼, 共 {len(html):,} 字")
+
+    # ---- 3. 頁面結構 ----
+    t = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+    print(f"\n    <title>: {' '.join(t.group(1).split()) if t else '(無)'}")
+    counts = []
+    for k in ("table", "thead", "tbody", "tr", "th", "td", "form", "select", "iframe", "script"):
+        n = len(re.findall("<" + k + r"\b", html, re.I))
+        counts.append(f"<{k}> {n}")
+    print("    標籤數: " + "  ".join(counts))
+    for m in re.finditer(r"<iframe\b[^>]*>", html, re.I):
+        print(f"    iframe: {show(m.group(0), 300)}")
+    for m in re.finditer(r"<form\b[^>]*>", html, re.I):
+        print(f"    form: {show(m.group(0), 300)}")
+    names = re.findall(r"<(?:input|select)\b[^>]*\bname=[\"']?([\w.\-\[\]]+)", html, re.I)
+    if names:
+        print(f"    表單欄位 name: {', '.join(dict.fromkeys(names))}")
+    srcs = re.findall(r"<script\b[^>]*\bsrc=[\"']?([^\"'\s>]+)", html, re.I)
+    print(f"    外部 script {len(srcs)} 個: {', '.join(srcs[:20])}")
+    hints = []
+    for m in re.finditer(r"ajax|fetch\(|getJSON|XMLHttpRequest|\.json|DataTable|pageSize|pagination|"
+                         r"下一頁|上一頁|window\.location|document\.write", html, re.I):
+        a, b = max(0, m.start() - 110), min(len(html), m.end() + 150)
+        hints.append((m.group(0), " ".join(html[a:b].split())))
+    print(f"    JavaScript 載入 / 分頁 的跡象: {len(hints)} 處" + ("" if hints else " (整張表應該就在 HTML 裡)"))
+    for k, ctx in hints[:12]:
+        print(f"      [{k}] …{ctx}…")
+    links = re.findall(r"href=[\"']?([^\"'\s>]+)", html, re.I)
+    dl = [h for h in dict.fromkeys(links) if re.search(r"\.(csv|xlsx?|ods|json|zip|txt)\b|down", h, re.I)]
+    print(f"    看起來像下載檔的連結 {len(dl)} 個: {', '.join(dl[:20])}")
+
+    # ---- 4. 每張表 ----
+    tables = scrape.html_tables(html)
+    spans = _table_spans(html)
+    print(f"\n    <table> 共 {len(tables)} 張")
+    if not tables:
+        body = re.sub(r"<(script|style)\b.*?</\1>", " ", html, flags=re.S | re.I)
+        body = " ".join(re.sub(r"<[^>]+>", " ", body).split())
+        print(f"    沒有表格。頁面文字前 1500 字: {body[:1500]}")
+        return 1
+    for i, tb in enumerate(tables):
+        rows = tb["rows"]
+        widths = Counter(len(r) for r in rows)
+        first = " | ".join(c["text"] for c in rows[0])[:200] if rows else ""
+        print(f"    表 {i}: 屬性 {tb['attrs']}  {len(rows)} 列  每列儲存格數 {dict(widths)}")
+        print(f"         第一列: {first}")
+
+    mi = max(range(len(tables)), key=lambda i: len(tables[i]["rows"]))
+    rows = tables[mi]["rows"]
+    a, b = spans[mi] if mi < len(spans) else (0, len(html))
+    seg = html[a:b]
+    trs = [m.group(0) for m in re.finditer(r"<tr\b.*?(?=<tr\b|</table\s*>|\Z)", seg, re.S | re.I)]
+    print(f"\n    列數最多的是表 {mi} ({len(rows)} 列; 原始 HTML 裡切出 {len(trs)} 個 <tr>)")
+    print(f"    表格開始標籤前 400 字: {show(html[max(0, a - 400):a], 900)}")
+    print(f"    表格開頭 (到第一個 <tr> 之前): {show(seg[:seg.lower().find('<tr')] if '<tr' in seg.lower() else seg[:300], 900)}")
+    print(f"    表格結束後 400 字: {show(html[b:b + 400], 900)}")
+
+    heads = [r for r in rows if r and all(c["th"] for c in r)]
+    data = [r for r in rows if r and not all(c["th"] for c in r)]
+    print(f"\n    表頭列 (整列都是 <th>) {len(heads)} 列, 資料列 {len(data)} 列")
+    for r in heads[:4]:
+        print("      表頭: " + " | ".join(
+            c["text"] + (f" [colspan={c['colspan']}]" if c["colspan"] > 1 else "")
+            + (f" [rowspan={c['rowspan']}]" if c["rowspan"] > 1 else "") for c in r))
+    width = Counter(len(r) for r in data).most_common(1)[0][0] if data else 0
+    print(f"    資料列最常見的欄數: {width}")
+    for j in range(width):
+        vals = Counter(r[j]["text"] for r in data if len(r) == width)
+        top = vals.most_common(8)
+        if len(vals) <= 8:
+            desc = "  ".join(f"{v!r}×{n}" for v, n in top)
+        else:
+            lens = sorted(len(v) for v in vals)
+            desc = (f"{len(vals)} 種不同的值, 長度 {lens[0]}~{lens[-1]}; 例: "
+                    + "  ".join(repr(v) for v, _ in top[:5]))
+        print(f"      欄 {j}: {desc}")
+
+    print("\n    原始 HTML — 表頭列與前 5 列:")
+    for s in trs[:6]:
+        print(f"      {show(s)}")
+    print("    原始 HTML — 最後 3 個 <tr>:")
+    for s in trs[-3:]:
+        print(f"      {show(s)}")
+    # 容易讓名稱 / 證券代號對不上、或讓每口股數算錯的幾種列, 各印一個原樣 (0 個也是資訊: 例如這一頁從來不寫「小型」)
+    for what, mark in (("寫了「小型」", "小型"), ("簡稱帶星號", "*"), ("KY 股", "KY"), ("ETF", "ETF</td>"),
+                       ("每口 100 (小型)", ">100</td>"), ("每口 1,000 (小型 ETF)", ">1,000</td>"),
+                       ("上櫃普通股", "是上櫃普通股"), ("上櫃 ETF", "是上櫃ETF")):
+        hit = [s for s in trs if mark in s]
+        print(f"    {what}的列共 {len(hit)} 個" + (", 第 1 個:" if hit else ""))
+        for s in hit[:1]:
+            print(f"      {show(s)}")
+    for i, tb in enumerate(tables):
+        if i != mi and i < len(spans):
+            print(f"    表 {i} 的原始 HTML: {show(html[spans[i][0]:spans[i][1]])}")
+
+    # ---- 現行解析器吃不吃得下 ----
+    try:
+        off = scrape.parse_stock_list(html)
+        kinds = Counter(v["shares"] for v in off.values())
+        print(f"\n    現行 scrape.parse_stock_list 命中: {len(off)} 檔 "
+              f"(每口股數 / 受益權單位: {', '.join(f'{k:,} × {n}' for k, n in sorted(kinds.items()))})")
+        print(f"    清單生效日期 (scrape.stock_list_asof): {scrape.stock_list_asof(html) or '(頁面上找不到)'}")
+    except Exception as e:
+        print(f"\n    現行 scrape.parse_stock_list 解析失敗: {e}   ← 頁面格式與解析器對不上, 依上面的實際格式修改")
+
+    # ---- 5. 整張表 (解析後), 供離線比對 ----
+    print(f"\n    表 {mi} 全部資料列 (儲存格以 | 分隔):")
+    for r in data:
+        print("      " + " | ".join(c["text"] for c in r))
+
+    # ---- 6. 正式路徑: 稽核實際走的共用連線層, 拿到的是不是同一份 ----
+    try:
+        txt = fetch_stock_list_html()
+        same = "與上面完全相同" if txt == html else f"與上面不同 (長度 {len(txt):,} vs {len(html):,})"
+        print(f"\n    走 net.request 再抓一次: {len(txt):,} 字, {same}")
+    except Exception as e:
+        print(f"\n    走 net.request 再抓一次: 失敗 {type(e).__name__}: {e}")
+    return 0
+
+
+def fetch_stock_list_html():
+    """期交所官方清單頁的 HTML (走共用連線層; 這一頁要瀏覽器 UA)。"""
+    return net.request(scrape.STOCK_LIST, ua=scrape.BROWSER_UA, timeout=40, label="股票期貨標的清單")
+
+
+def load_rank():
+    """最新排行 data/rank.json → (資料日期, {代號: 那一列})。讀不到回 ("", {})。"""
+    doc = scrape.load_json(os.path.join(scrape.DATA, "rank.json"), {})
+    return doc.get("date", ""), {r["code"]: r for r in doc.get("rows", []) if r.get("code")}
+
+
+def _off_name(o):
+    """官方清單的一列 → 顯示用的名稱。官方的簡稱不分一般 / 小型 (都寫標的證券的簡稱),
+    小型要靠每口股數認: 100 股、ETF 1,000 受益權單位。"""
+    return ("小型" if o.get("shares") in (100, 1000) else "") + o["short"]
+
+
+def _wrap(items, width=112, indent="        "):
+    """一長串「代號=名稱」折行: 每行大約 width 個半形字寬 (中文字算兩格)。"""
+    lines, cur, used = [], [], 0
+    for it in items:
+        w = sum(2 if ord(ch) > 0x2E7F else 1 for ch in it) + 2
+        if cur and used + w > width:
+            lines.append(indent + ", ".join(cur))
+            cur, used = [], 0
+        cur.append(it)
+        used += w
+    if cur:
+        lines.append(indent + ", ".join(cur))
+    return lines
+
+
+def list_report(official, asof, local, rank_date, rank, day_status=""):
+    """第 1 段要印的每一行 (只比對, 不連線、不讀檔 — 離線測試直接餵資料)。
+
+    official    scrape.parse_stock_list() 的結果 (拿不到時是空的)    asof  官方清單的生效日期
+    local       data/stock_map.json — 歷來抓到過的契約, **含已下市**, 所以「本地有、官方沒有」一定很長
+    rank        data/rank.json 的列 {代號: 列} — 最新一天 (rank_date) 實際有大額部位的契約
+    day_status  index.json 裡 rank_date 那天「個股期貨」的狀態字串 (看是不是初版)
+
+    真正代表「漏抓」的是「官方有、最新排行沒有」; 「本地有、官方沒有」多半只是已下市, 兩者分開印。"""
+    out = [f"[1] 官方標的 {len(official)} 檔 / 本地清單 {len(local)} 檔"]
+    if not official:
+        return out
+    out.append("    官方 = 期交所現行契約" + (f" (清單生效日 {asof})" if asof else "")
+               + "; 本地清單 = data/stock_map.json (歷來抓到過的, 含已下市)"
+               + (f"; 最新排行 = data/rank.json {rank_date}, {len(rank)} 檔" if rank else ""))
+
+    def names(codes):
+        return [f"{c}={_off_name(official[c])}({official[c]['sid']})" for c in codes]
+
+    # 官方有、我們沒有
+    only_off = sorted(set(official) - set(local))
+    out.append("    官方有、本地清單沒有 (從來沒抓到過 — 新掛牌或漏抓): " + (", ".join(names(only_off)) if only_off else "無"))
+    if rank:
+        miss = sorted(set(official) - set(rank))
+        out.append(f"    官方有、最新排行沒有 ({rank_date} 沒有這檔的大額部位 — 漏抓的訊號): "
+                   + (f"{len(miss)} 檔" if miss else "無"))
+        out += _wrap(names(miss))
+        if miss and "初版" in day_status:
+            out.append(f"        ※ {rank_date} 的大額交易人還是初版 (狀態: {day_status}) — "
+                       "期交所傍晚才補齊 ETF 期貨等契約, 等補位班次抓到完整版再看")
+        if miss and asof and rank_date and asof > rank_date:
+            out.append(f"        ※ 官方清單生效日 {asof} 比排行的資料日期新 — 可能是剛掛牌, 等下一次每日抓取再看")
+    else:
+        out.append("    官方有、最新排行沒有: (讀不到 data/rank.json, 略過)")
+
+    # 我們有、官方沒有: 「還有部位」的 (要看) 與已下市的 (正常, 只是很長) 分開
+    def lname(c):
+        return f"{c}={(local.get(c) or {}).get('short') or (rank.get(c) or {}).get('name') or c}"
+    alive = sorted(set(rank) - set(official))
+    if rank:
+        out.append("    最新排行有、官方沒有 (還有部位, 官方清單卻沒列 — 剛下市, 或代號被誤收成個股): "
+                   + (", ".join(lname(c) for c in alive) if alive else "無"))
+    gone = sorted(set(local) - set(official))
+    dead = [c for c in gone if c not in rank]
+    out.append(f"    本地清單有、官方沒有: {len(gone)} 檔 — 其中已下市 (最新排行也沒有) {len(dead)} 檔"
+               + (":" if dead else ""))
+    out += _wrap([lname(c) for c in dead])
+
+    # 兩邊都有的: 證券代號 / 每口股數 對不對
+    both = sorted(set(official) & set(local))
+    diff, blank = [], []
+    for c in both:
+        mine, theirs = str(local[c].get("sid") or "").strip(), official[c]["sid"]
+        if not mine:
+            blank.append(f"{c}={_off_name(official[c])}→{theirs}")
+        elif mine != theirs:
+            diff.append(f"{c}={_off_name(official[c])} 本地 {mine} / 官方 {theirs}")
+    out.append(f"    證券代號 ({len(both)} 檔逐一比對) 與官方不同: " + (", ".join(diff) if diff else "無"))
+    out.append("    本地清單缺證券代號、官方有 (可照官方補): " + (", ".join(blank) if blank else "無"))
+
+    if rank:
+        groups = {}
+        for c in sorted(set(official) & set(rank)):
+            mine = rank[c].get("shares")
+            if mine is not None and mine != official[c]["shares"]:
+                groups.setdefault((official[c]["shares"], mine), []).append(f"{c}={_off_name(official[c])}")
+        n = sum(len(v) for v in groups.values())
+        out.append("    每口股數 (rank.json 的 shares; 金額 / 規模用它算) 與官方不同: " + (f"{n} 檔" if n else "無"))
+        for (theirs, mine), items in sorted(groups.items(), reverse=True):
+            out.append(f"      官方 {theirs:,} / 本地 {mine:,} — {len(items)} 檔:")
+            out += _wrap(items)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", default=None, help="用來檢查 CSV 的日期 YYYY/MM/DD (預設: index.json 最新日)")
     ap.add_argument("--probe-zip", action="store_true",
                     help="只探測每日行情 zip 的欄位格式 (診斷股期日K抓取用)")
+    ap.add_argument("--probe-list", action="store_true",
+                    help="只探測期交所股票期貨標的清單頁的格式 (診斷第 1 段清單比對用)")
     a = ap.parse_args()
+
+    if a.probe_list:
+        return probe_stock_list()
 
     if a.probe_zip:
         idx = scrape.load_json(os.path.join(scrape.DATA, "index.json"), {})
@@ -142,23 +461,20 @@ def main():
     date = a.date or (all_dates[-1] if all_dates else None)
     print(f"===== 資料稽核  (檢查日 {date}) =====\n")
 
-    # ---- 1. 官方標的清單 vs 本地清單 ----
+    # ---- 1. 官方標的清單 vs 本地清單 / 最新排行 ----
     local = scrape.load_json(os.path.join(scrape.DATA, "stock_map.json"), {})
+    official, asof = {}, ""
     try:
-        html = scrape.http_get(scrape.STOCK_LIST, timeout=40)
+        html = fetch_stock_list_html()
         official = scrape.parse_stock_list(html)
+        asof = scrape.stock_list_asof(html)
     except Exception as e:
-        official = {}
         print(f"[警告] 無法取得官方清單: {e}")
-
-    print(f"[1] 官方標的 {len(official)} 檔 / 本地清單 {len(local)} 檔")
-    if official:
-        only_off = sorted(set(official) - set(local))
-        only_loc = sorted(set(local) - set(official))
-        add = [c + "=" + official[c]["short"] for c in only_off]
-        rm  = [c + "=" + local[c].get("short", c) for c in only_loc]
-        print("    官方有、本地沒有 (需補): " + (", ".join(add) if add else "無"))
-        print("    本地有、官方沒有 (已下架): " + (", ".join(rm) if rm else "無"))
+        print("        連得上卻解析不了 = 頁面格式變了 → python tools/audit.py --probe-list"
+              " (workflow: probe_list=yes) 看它現在長什麼樣")
+    rank_date, rank = load_rank()
+    day_status = str(((idx.get("status_log") or {}).get(rank_date) or {}).get("stocks", ""))
+    print("\n".join(list_report(official, asof, local, rank_date, rank, day_status)))
 
     # ---- 2. CSV 中不屬於個股清單的代碼 ----
     if date:
@@ -168,7 +484,9 @@ def main():
             for r in rows[1:]:
                 if len(r) >= 10:
                     codes[r[1]] = r[2]
-            keys = official or local
+            # 個股清單 = 官方 (現行) ∪ 本地 (含已下市): 只用官方的話, --date 指定舊日期時
+            # 當時還在、現在已下市的個股期貨會被列成「非個股」。
+            keys = set(official) | set(local)
             others = {c: n for c, n in codes.items() if c not in keys}
             print(f"\n[2] {date} CSV 共 {len(codes)} 種商品;其中非個股 {len(others)} 種:")
             for c, n in sorted(others.items()):
