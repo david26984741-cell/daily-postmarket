@@ -28,7 +28,7 @@ GitHub Actions 每交易日 15:00 後觸發, 入口是 tools/daily.py (同時跑
 本地測試: python scrape.py --date 2026/06/23 --no-retry
 """
 
-import os, sys, json, time, argparse, datetime
+import os, re, sys, json, time, argparse, datetime
 from html.parser import HTMLParser
 from concurrent.futures import ThreadPoolExecutor
 
@@ -778,6 +778,82 @@ def html_tables(html):
     g.feed(html)
     g.close()
     return g.tables
+
+
+# ----------------------------------------------------------------------------- 期交所官方的股票期貨清單
+def parse_stock_list(html):
+    """期交所「股票期貨、選擇權交易標的」頁 (STOCK_LIST) → 現行股票期貨契約的官方清單:
+        {期貨商品代號: {"short": 標的證券簡稱, "sid": 證券代號, "full": 標的證券全名, "shares": 每口股數}}
+    前三個欄位的名稱與 data/stock_map.json 相同; shares 與 data/rank.json 的 shares 同一個意思。
+
+    頁面格式 — 2026/12/24 在 GitHub runner 上用 `tools/audit.py --probe-list` 實際看過 (不是推測):
+      · UTF-8。整張表直接寫在 HTML 裡 (<table id="myTable">), 沒有分頁, 也不是 JavaScript 載入
+        (頁面上的「類型」下拉選單只是在瀏覽器裡篩選已經載入的列)。
+      · 一列表頭 (14 個 <th>, 文字用 <br> 斷行) + 每個契約一列 (14 個 <td>) + 最後一列「標的合計數」。
+      · 欄位依序: 商品代碼 | 標的證券 (全名) | 證券代號 | 標的證券簡稱 | 是否為股票期貨標的 | 是否為股票選擇權標的
+        | 是否為股票選擇權週契約標的 | 上市普通股 | 上櫃普通股 | 上市ETF | 上櫃ETF | 標準型證券股數/受益權單位
+        | 一般交易時段 | 盤後交易時段。「是否為…」那幾欄有打勾的格子裡是「●」加一段給報讀軟體的字, 沒打勾是空的。
+      · **小型契約沒有自己的名稱**: 簡稱與本尊相同 (CD、QF 都是「台積電」), 只能從股數那一欄分辨 ——
+        一般 2,000 股 / 小型 100 股; ETF 期貨 10,000 受益權單位 / 小型 ETF 期貨 1,000。
+      · 簡稱照交易所的寫法: 帶星號 (「國巨*」)、KY 股用半形連字號 (「亞德客-KY」)、ETF 帶「ETF」尾綴。
+        要跟別處的名稱比對請先過 _norm_name()。
+
+    欄位用表頭文字找, 不寫死第幾欄。這張表也列股票選擇權的標的, 所以只收「是股票期貨標的」的列。
+    看不懂的時候 (找不到表、少了欄位、同一個代號出現兩次、解析出的檔數與頁面自己寫的合計不符)
+    一律丟 ValueError —— 寧可讓稽核印「無法取得官方清單」, 也不要拿一份殘缺的清單去比。"""
+    def key(s):
+        return "".join(s.split())            # 表頭的 <br> 攤平後是空白, 去掉才好比
+
+    for tb in html_tables(html):
+        rows = tb["rows"]
+        hi = next((i for i, r in enumerate(rows)
+                   if any(key(c["text"]).endswith("商品代碼") for c in r)
+                   and any(key(c["text"]) == "證券代號" for c in r)), None)
+        if hi is None:
+            continue
+        hdr = [key(c["text"]) for c in rows[hi]]
+
+        def col(what, test):
+            hit = [i for i, h in enumerate(hdr) if test(h)]
+            if len(hit) != 1:
+                raise ValueError(f"清單表的「{what}」欄{'找不到' if not hit else '不只一個'} (表頭: {' | '.join(hdr)})")
+            return hit[0]
+
+        c_code = col("商品代碼", lambda h: h.endswith("商品代碼"))
+        c_full = col("標的證券", lambda h: h == "標的證券")
+        c_sid = col("證券代號", lambda h: h == "證券代號")
+        c_short = col("標的證券簡稱", lambda h: h.endswith("簡稱"))
+        c_fut = col("是否為股票期貨標的", lambda h: h == "是否為股票期貨標的")
+        c_shares = col("股數", lambda h: "股數" in h)
+
+        out, total = {}, None
+        for r in rows[hi + 1:]:
+            if len(r) != len(hdr):
+                continue                     # 欄數不對的列不猜; 真的漏了會被下面的合計檢查抓到
+            cells = [c["text"] for c in r]
+            code = cells[c_code]
+            if not code:
+                if any("合計" in x for x in cells) and cells[c_fut].isdigit():
+                    total = int(cells[c_fut])            # 最後一列: 頁面自己數的股票期貨標的檔數
+                continue
+            if not cells[c_fut]:
+                continue                     # 只是股票選擇權的標的, 沒有期貨
+            if code in out:
+                raise ValueError(f"清單表裡代號 {code} 出現兩次")
+            out[code] = {"short": cells[c_short], "sid": cells[c_sid], "full": cells[c_full],
+                         "shares": num(cells[c_shares])}
+        if not out:
+            raise ValueError("清單表裡一檔股票期貨都沒有解析到")
+        if total is not None and total != len(out):
+            raise ValueError(f"清單表解析出 {len(out)} 檔, 但頁面的「標的合計數」寫 {total} 檔")
+        return out
+    raise ValueError("找不到清單表 (表頭要同時有「商品代碼」與「證券代號」)")
+
+
+def stock_list_asof(html):
+    """清單頁表格下方註記的「最新更新(生效)日期」→ "YYYY/MM/DD"; 找不到回空字串 (只是附註, 不影響清單)。"""
+    m = re.search(r"最新更新\s*[(（]\s*生效\s*[)）]\s*日期\s*[:：]\s*(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日", html)
+    return f"{m.group(1)}/{int(m.group(2)):02d}/{int(m.group(3)):02d}" if m else ""
 
 
 def append_kline(sid, date_slash, ohlcv, book=None):
