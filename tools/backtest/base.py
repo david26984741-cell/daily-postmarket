@@ -38,8 +38,9 @@ CACHE = "/tmp/chips_base.pkl"
 # data/stocks/<代號>.json 那種全史檔已不在版控裡; datastore 兩種格式都讀得懂)。
 sys.path.insert(0, REPO)
 import datastore  # noqa: E402
+import contracts  # noqa: E402
 
-_NAMES = {}       # 商品名稱 (判斷小型契約用), 由 _read_chips 順手記下
+_NAMES = {}       # 商品名稱 (判斷小型 / ETF 期貨 → 每口單位用), 由 _read_chips 順手記下
 
 # 九種族群: (族群, 檔位)
 FAMILIES = ["交易人", "特定法人", "自然人", "主力"]
@@ -204,11 +205,11 @@ def build():
     amt = frame("amt")     # 現貨成交金額
     lock = frame("lock").fillna(False).astype(bool)
 
-    # 每口股數: 商品名稱開頭「小型」= 100 股,其餘 2000 股
+    # 每口股數 (期交所官方單位): 個股 2,000 / 小型 100 / ETF 期貨 10,000 受益權單位 / 小型 ETF 1,000。
+    # 由名稱與證券代號判斷, 規則在 contracts.py (2026/12/24 以前這裡只分 100 / 2,000, ETF 期貨的規模因此只有 1/5)。
     shares_per_lot = {}
     for c in codes:
-        nm = _NAMES.get(c, "")
-        shares_per_lot[c] = 100 if nm.startswith("小型") else 2000
+        shares_per_lot[c] = contracts.lot_size(_NAMES.get(c, ""), code2sid.get(c, ""))
     spl = pd.Series(shares_per_lot)
 
     # 股期規模(元) 必須用「原始收盤」,還原價不是真實價格

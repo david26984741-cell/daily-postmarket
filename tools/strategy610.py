@@ -22,6 +22,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 import datastore                                    # noqa: E402
+import contracts                                    # noqa: E402  每口單位 (個股 2,000 / 小型 100 / ETF 10,000 / 小型 ETF 1,000)
 
 DATA = datastore.DATA
 OUT  = os.path.join(DATA, "strategy610.json")       # 預設輸出位置; build_site.py 會用 --out 改到網站目錄
@@ -42,8 +43,8 @@ def build(out_path=None):
         code = d.get("code"); nm = str(d.get("name", ""))
         if not code: continue
         sid = d.get("sid") or smap.get(code, {}).get("sid", "")
-        mini = nm.startswith("小型"); names[code] = nm; sidmap[code] = sid; mini_of[code] = mini
-        shares = 100 if mini else 2000
+        mini = contracts.is_mini(nm); names[code] = nm; sidmap[code] = sid; mini_of[code] = mini
+        shares = contracts.lot_size(nm, sid)         # 池子的規模用官方的每口單位算 (ETF 期貨不是 2,000)
         for dt, recs in d["records"].items():
             t0 = t1 = None                           # 所有契約 (month 999999) 的 交易人(0) / 特定法人(1) 第一列
             for x in recs:
@@ -184,10 +185,10 @@ def build(out_path=None):
     equity_ytd = {"dates": yd, "strategy": [round(float(v), 3) for v in (yc - 1) * 100], "txf": txf_series(yd)}
 
     # ---- 資金/口數(股期優先,有小型用小型)----
-    has_mini = set(sidmap[c] for c in names if mini_of[c])
+    has_mini = set(sidmap[c] for c in names if mini_of[c] and sidmap[c])     # 沒有證券代號的不算 (空字串會讓所有缺代號的契約互相認親)
     def unit(code):
         um = (sidmap[code] in has_mini) or mini_of[code]
-        return (100 if um else 2000), lastclose.get(code), um
+        return contracts.lot_size(names[code], sidmap[code], mini=um), lastclose.get(code), um
     def basket(items):
         per = {}
         for code, dr, extra in items:
@@ -212,7 +213,7 @@ def build(out_path=None):
     out = {
         "updated": dates[T],
         "criteria": {
-            "universe": "股票期貨 · 規模 2.5億~100億(市場未沖銷 × 股期價 × 每口股數)",
+            "universe": "股票期貨 · 規模 2.5億~100億(市場未沖銷 × 股期價 × 每口股數;ETF 期貨每口 10,000 受益權單位)",
             "signal": "主力第6~10大淨部位比率 =（(前十大−前五大交易人) − 2×(前十大−前五大特定法人)) ÷ 全市場未沖銷",
             "rule": "每日比率最高10檔做多、最低10檔做空(固定各10檔)。去重+滾動:某檔入榜→隔日開盤買進,持有3個交易日;期間內再度入榜即續抱(出場日重設為末次入榜+3日、不重複買進);連續3日未入榜於第3日收盤賣出,之後再入榜隔日重買。",
             "price": "進場=隔日開盤價、出場=收盤價;股期近月優先,缺漏退現股。",
