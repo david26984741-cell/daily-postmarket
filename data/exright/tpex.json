@@ -1,6 +1,6 @@
 {
  "source": "TPEX",
- "updated_at": "2026-12-24",
+ "updated_at": "2026-12-28",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -89868,6 +89868,24 @@
    "ref_price": 405.93,
    "value": 7.570391,
    "type": "除權"
+  },
+  {
+   "date": "2026/12/29",
+   "sid": "4556",
+   "name": "旭然",
+   "pre_close": 93.6,
+   "ref_price": 92.5,
+   "value": 1.099269,
+   "type": "除權"
+  },
+  {
+   "date": "2026/12/29",
+   "sid": "6488",
+   "name": "環球晶",
+   "pre_close": 532.0,
+   "ref_price": 526.0,
+   "value": 6.0,
+   "type": "除息"
   }
  ]
 }
