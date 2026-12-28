@@ -246,6 +246,52 @@ def tpex_variants(dates):
             time.sleep(0.5)
 
 
+RACE = {"舊": dict(timeout=45, deadline=90, hedge=(4, 6, 2)),
+        "新": dict(timeout=15, deadline=90, hedge=(4, 24, 2, 6))}
+
+
+def tpex_race(date_slash, rounds):
+    """櫃買行情: 兩種避險請求的參數輪流抓同一份資料, 比誰快。只讀。
+    每一輪兩種各抓一次 (先後順序輪流對調), 並記下每一條連線什麼時候開、多久後成功 / 失敗。"""
+    _, url, headers = targets(date_slash)["tpex"]
+    print(f"\n== 櫃買行情: 舊 / 新 兩種抓法比較, {rounds} 輪 ==")
+    real, took = net._once, {k: [] for k in RACE}
+    for i in range(rounds):
+        for name in (list(RACE) if i % 2 == 0 else list(RACE)[::-1]):
+            conns, t0 = [], time.monotonic()
+
+            def traced(*a, _c=conns, _t0=t0):
+                c = [time.monotonic() - _t0, None, "未完"]
+                _c.append(c)
+                try:
+                    r = real(*a)
+                    c[2] = "成功"
+                    return r
+                except Exception as e:      # noqa: BLE001
+                    c[2] = str(e)[:30]
+                    raise
+                finally:
+                    c[1] = time.monotonic() - _t0 - c[0]
+
+            net._once = traced
+            try:
+                n = len(net.request(url, headers=headers, cache=False, label=f"race {name}", **RACE[name]))
+                res = f"成功 {n // 1024} KB"
+            except Exception as e:          # noqa: BLE001
+                res = f"失敗 {str(e)[:40]}"
+            finally:
+                net._once = real
+            el = time.monotonic() - t0
+            took[name].append((el, res[:2] == "成功"))
+            print(f"  {scrape.now_taipei():%H:%M:%S} 第{i + 1:>2}輪 {name} {el:6.1f}s  {res}  連線: "
+                  + "; ".join(f"@{a:.0f}s→" + (f"{b:.1f}s {s}" if b is not None else s) for a, b, s in conns))
+            time.sleep(2)
+    for k, v in took.items():
+        ts = sorted(x for x, _ in v)
+        print(f"  {k}: 成功 {sum(ok for _, ok in v)}/{len(v)}, 中位 {ts[len(ts) // 2]:.1f}s, 最久 {ts[-1]:.1f}s, "
+              f"平均 {sum(ts) / len(ts):.1f}s, 超過 25 秒 {sum(x > 25 for x in ts)} 次")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", choices=["tpex", "twse", "taifex", "all"], default="all")
@@ -255,6 +301,7 @@ def main():
     ap.add_argument("--date", help="查詢用的日期 YYYY/MM/DD (預設 = 資料庫最新日)")
     ap.add_argument("--variants", action="store_true", help="另外做「櫃買行情兩種查法比較」(平常不必, 結論見 CLAUDE.md)")
     ap.add_argument("--variants-only", action="store_true", help="只做「櫃買行情兩種查法比較」")
+    ap.add_argument("--race", type=int, default=0, help="只做「櫃買行情舊 / 新抓法比較」, 填幾輪")
     ap.add_argument("--old-date", default="2026/03/17,2024/08/05,2021/05/12,2018/12/24",
                     help="查法比較時另外比的舊日期, 逗號分隔")
     a = ap.parse_args()
@@ -267,6 +314,9 @@ def main():
             date = None
     date = date or scrape.now_taipei().strftime("%Y/%m/%d")
     print(f"連線診斷 (查詢日期 {date}; 台北 {scrape.now_taipei():%Y/%m/%d %H:%M:%S})")
+    if a.race:
+        tpex_race(date, a.race)
+        return 0
     tg = targets(date)
     rows = []
     for key in ([] if a.variants_only else tg if a.host == "all" else [a.host]):

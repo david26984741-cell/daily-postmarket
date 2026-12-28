@@ -571,8 +571,10 @@ def fetch_tpex_quotes(date_yyyymmdd):
     2026/12/23 21:28 在 GitHub runner 實測 (tools/netprobe.py): 連續 6 次請求有 3 次不成 ——
     2 次連上了但 30 秒等不到回應、1 次下載到一半停住; 成功的 6 次花 4.7~15.3 秒 (多數 5 秒上下);
     同時發 3 份則 3 份都在 6 秒內回來。卡住的是「那一條連線」, 不是整個網站。
-    所以用「避險請求」: 一開始就發 2 份, 之後每 4 秒還沒有結果再加發一份, 最多同時 6 份,
-    誰先完整回來用誰; 整體最多 90 秒。
+    所以用「避險請求」: 一開始就發 2 份, 之後每 4 秒還沒有結果再加發一份, 同時最多 6 份, 誰先完整回來用誰。
+    2026/12/28 起: 一條連線 15 秒沒有任何動靜就放掉、空出名額補新的 (原本要等 45 秒, 6 份都卡住就乾等到 90 秒,
+    當天 15:20 那班真的發生)。第一輪最多 60 秒; 還是不行 → 第二輪改用有耐心的 45 秒 (萬一對方只是整體很慢)。
+    真機新舊各抓 12 次 (tools/netprobe.py --race): 舊 平均 14.8 / 最久 50.1 秒, 新 平均 10.4 / 最久 20.5 秒, 中位數差不多。
 
     為什麼不換小一點的查法 (同日真機逐檔比對, tools/netprobe.py --variants):
     這張表連權證都回 (1 萬多列, 約 2 MB), 而 afterTrading/otc?type=EW 只有 1 千列 ——
@@ -583,7 +585,8 @@ def fetch_tpex_quotes(date_yyyymmdd):
     for i in range(2):
         try:
             obj = json.loads(http_get(TPEX_DQ, {"date": roc, "response": "json"}, headers=TPEX_HDR,
-                                      timeout=45, deadline=90 if i == 0 else 30, hedge=(4, 6, 2),
+                                      timeout=15 if i == 0 else 45, deadline=60 if i == 0 else 45,
+                                      hedge=(4, 24, 2, 6),
                                       fresh=(i > 0), label="櫃買 全市場行情"))
             break
         except Exception as e:

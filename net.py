@@ -180,9 +180,12 @@ def _brief(e):
     return s[:80]
 
 
-def _hedged(fn, delay, n, t_end, first=1, count=None):
+def _hedged(fn, delay, n, t_end, first=1, count=None, live=None):
     """同一個請求最多同時發 n 份: 一開始先發 first 份, 之後每等 delay 秒還沒有結果就再發一份;
-    某一份失敗也立刻補發。第一個成功的就用; 全部失敗或超過時限才算失敗。回傳 (結果, 發了幾份)。"""
+    某一份失敗也立刻補發。第一個成功的就用; 全部失敗或超過時限才算失敗。回傳 (結果, 發了幾份)。
+
+    live = 同時最多幾份 (n 變成「總共」最多幾份)。搭配短的 timeout: 卡死的那幾份到時間就放掉、空出名額,
+    所以可以一直開新的 —— 沒有 live 時 n 份都卡住就只能乾等到時限。兩份之間至少隔 1 秒 (對方連續回 5xx 時不會狂發)。"""
     q = queue.Queue()
 
     def worker():
@@ -193,16 +196,42 @@ def _hedged(fn, delay, n, t_end, first=1, count=None):
 
     started = finished = 0
     last = None
+    t_last = 0.0
 
     def launch():
-        nonlocal started
+        nonlocal started, t_last
         started += 1
+        t_last = time.monotonic()
         if count is not None:
             count[0] = started          # 失敗時呼叫端也看得到總共發了幾份
         threading.Thread(target=worker, daemon=True).start()
 
     for _ in range(max(1, min(int(first), n))):
         launch()
+    if live:
+        t_next = t_last + delay
+        while True:
+            now = time.monotonic()
+            if now >= t_end:
+                raise last or TimeoutError("超過整體時限")
+            room = started < n and started - finished < live
+            if room and now >= t_next:
+                launch()
+                t_next = t_last + delay
+                continue
+            if not room and started == finished:
+                raise last
+            try:
+                ok, val = q.get(timeout=max(0.001, min(t_end, t_next if room else t_end) - now))
+            except queue.Empty:
+                continue
+            finished += 1
+            if ok:
+                return val, started
+            last = val
+            if not _retryable(val):
+                raise val
+            t_next = min(t_next, t_last + min(1.0, delay))      # 有一份失敗: 不必等滿 delay 就補發
     while True:
         left = t_end - time.monotonic()
         if left <= 0:
@@ -252,7 +281,7 @@ def request(url, params=None, data=None, headers=None, big5=False, timeout=30, t
     timeout   每次 socket 動作 (連線 / 讀一段) 的上限秒數
     deadline  這個請求「含重試」總共最多花幾秒 (從輪到它開始算, 排隊等車道的時間不計)
     tries     暫時性錯誤最多試幾次 (hedge 模式下 = 最多同時發幾份由 hedge 決定, tries 不用)
-    hedge     (幾秒沒回應就加發一份, 最多幾份[, 一開始先發幾份 — 預設 1])
+    hedge     (幾秒沒回應就加發一份, 最多幾份[, 一開始先發幾份 — 預設 1[, 同時最多幾份 — 見 _hedged]])
     cache     同一次執行內相同請求直接重用回應 (None = 依 net.CACHE);
               fresh=True 表示這次一定要重新發 (輪詢「公布了沒」用)
     big5      以 cp950 解碼 (期交所下載檔; cp950 是 Big5 超集, 「碁」「堃」等罕字才不會變亂碼)
@@ -300,7 +329,8 @@ def request(url, params=None, data=None, headers=None, big5=False, timeout=30, t
                 cnt = [0]
                 try:
                     raw, _ = _hedged(lambda: _once(url, body, h, timeout, t_end), hedge[0], hedge[1], t_end,
-                                     hedge[2] if len(hedge) > 2 else 1, cnt)
+                                     hedge[2] if len(hedge) > 2 else 1, cnt,
+                                     hedge[3] if len(hedge) > 3 else None)
                 finally:
                     n_try = cnt[0]
             else:

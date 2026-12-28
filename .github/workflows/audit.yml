@@ -28,7 +28,7 @@ on:
         required: false
         default: "no"
       probe_net:
-        description: "只做連線診斷: 各來源連不連得上、卡在哪一段 (填 yes; 填 variants = 另外比對櫃買兩種查法)"
+        description: "只做連線診斷: 各來源連不連得上、卡在哪一段 (填 yes; variants = 另外比對櫃買兩種查法; race = 只比櫃買行情新舊抓法的速度)"
         required: false
         default: "no"
       sample:
@@ -64,8 +64,8 @@ jobs:
       IN_PROBE: ${{ (github.event.inputs.probe_zip == 'yes' || github.event.inputs.probe_list == 'yes') && 'yes' || 'no' }}
       IN_PROBE_ZIP: ${{ github.event.inputs.probe_zip }}
       IN_PROBE_LIST: ${{ github.event.inputs.probe_list }}
-      IN_PROBE_NET: ${{ (github.event.inputs.probe_net == 'yes' || github.event.inputs.probe_net == 'variants') && 'yes' || 'no' }}
-      IN_PROBE_ARGS: ${{ github.event.inputs.probe_net == 'variants' && '--variants' || '' }}
+      IN_PROBE_NET: ${{ (github.event.inputs.probe_net == 'yes' || github.event.inputs.probe_net == 'variants' || github.event.inputs.probe_net == 'race') && 'yes' || 'no' }}
+      IN_PROBE_ARGS: ${{ github.event.inputs.probe_net == 'variants' && '--variants' || github.event.inputs.probe_net == 'race' && '--race 12' || '' }}
       IN_SAMPLE: ${{ github.event.inputs.sample }}
       IN_KIND: ${{ github.event.inputs.kind }}
       IN_START: ${{ github.event.inputs.start }}
