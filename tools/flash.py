@@ -33,7 +33,7 @@
   python tools/flash.py collect [--date YYYY/MM/DD]
   python tools/flash.py render  [--out .shots] [--date YYYY/MM/DD]
 """
-import os, sys, json, time, argparse, datetime
+import os, sys, json, time, queue, argparse, datetime, threading
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE)
@@ -425,43 +425,107 @@ def _parse_stocks(obj):
     return None
 
 
-def fetch_tpex(ymd):
-    """上櫃指數 收盤與漲跌%。
+TPEX_REF = {"Referer": "https://www.tpex.org.tw/zh-tw/mainboard/trading/info/highlight.html",
+            "Accept": "application/json"}
+# 櫃買常常「某幾條連線整個卡住、晚一點新開的就好了」(2026/12/28: 循序重試 3 次全逾時, 這一項拖了 165 秒)。
+# 這兩支回應都很小, 所以: 一開始發 2 份, 每 5 秒沒結果再補一份 (最多 8 份), 單一連線卡 15 秒就放掉。
+TPEX_HEDGE = (5, 8, 2)
+TPEX_TIMEOUT = 15
+TPEX_MAX = 45            # 整項 (主來源 + 備援) 最多等幾秒; 等不到就先缺著, 補位班次會再抓
+TPEX_RETRY = 3
+TPEX_BACKUP_AFTER = 12   # 主來源這麼久還沒有結果 → 備援同時開始抓
 
-    主來源:櫃買「指數日查詢」sectinx 的「櫃買指數」列 —— 收盤後就有。
-    備援:市場現況 highlight —— 公布得晚 (11/05 15:29 還查無資料), 原本只用這支,
-          15:xx 的班次「上櫃」就一定空白。11/03 兩支都是 345.52 / -23.72, 口徑一致。"""
-    dslash = f"{ymd[:4]}/{ymd[4:6]}/{ymd[6:]}"
-    try:
-        obj = json.loads(_req(TPEX_SECTINX, data={"date": dslash, "response": "json"}, tries=3,
-                              headers={"Referer": "https://www.tpex.org.tw/zh-tw/mainboard/trading/info/highlight.html",
-                                       "Accept": "application/json"}))
-        if str(obj.get("stat", "")).lower() == "ok" and str(obj.get("date", "")) == ymd:
-            for tb in obj.get("tables") or []:
-                f = tb.get("fields") or []
-                i_c, i_d = _col(f, "收市"), _col(f, "漲跌")
-                for r in tb.get("data") or []:
-                    if str(r[0]).strip() == "櫃買指數" and i_c is not None and i_d is not None:
-                        close, chg = num(r[i_c]), num(r[i_d])
-                        if close and chg is not None:
-                            return [close, round(chg / (close - chg) * 100, 4)]
-    except Exception as e:
-        log(f"  櫃買 sectinx 失敗, 改用 highlight: {e}")
-    txt = _req(TPEX_HL, data={"date": dslash, "response": "json"}, tries=3,
-               headers={"Referer": "https://www.tpex.org.tw/zh-tw/mainboard/trading/info/highlight.html",
-                        "Accept": "application/json"})
-    obj = json.loads(txt)
-    if str(obj.get("stat", "")).lower() != "ok":
+
+def _tpex_json(url, ymd, t_end):
+    """向櫃買要一份 JSON, 到 t_end (time.monotonic) 為止。整批很快就失敗 (例: 連續 HTTP 52x) → 隔 3 秒再來一輪。"""
+    while True:
+        try:
+            return json.loads(_req(url, data={"date": f"{ymd[:4]}/{ymd[4:6]}/{ymd[6:]}", "response": "json"},
+                                   headers=TPEX_REF, timeout=TPEX_TIMEOUT, hedge=TPEX_HEDGE,
+                                   deadline=max(1.0, t_end - time.monotonic())))
+        except Exception:
+            if t_end - time.monotonic() < TPEX_RETRY * 2:
+                raise
+            time.sleep(TPEX_RETRY)
+
+
+def _close_pct(r, i_c, i_d):
+    close, chg = num(r[i_c]), num(r[i_d])
+    return [close, round(chg / (close - chg) * 100, 4)] if close and chg is not None else None
+
+
+def _tpex_sectinx(ymd, t_end):
+    obj = _tpex_json(TPEX_SECTINX, ymd, t_end)
+    if str(obj.get("stat", "")).lower() != "ok" or str(obj.get("date", "")) != ymd:
+        return None
+    for tb in obj.get("tables") or []:
+        f = tb.get("fields") or []
+        i_c, i_d = _col(f, "收市"), _col(f, "漲跌")
+        for r in tb.get("data") or []:
+            if str(r[0]).strip() == "櫃買指數" and i_c is not None and i_d is not None:
+                v = _close_pct(r, i_c, i_d)
+                if v:
+                    return v
+    return None
+
+
+def _tpex_highlight(ymd, t_end):
+    obj = _tpex_json(TPEX_HL, ymd, t_end)
+    rd = str(obj.get("date") or "")
+    if str(obj.get("stat", "")).lower() != "ok" or (len(rd) == 8 and rd.isdigit() and rd != ymd):
         return None
     for tb in obj.get("tables") or []:
         f = tb.get("fields") or []
         i_c, i_d = _col(f, "收市指數"), _col(f, "指數漲跌")
         if i_c is None or i_d is None or not tb.get("data"):
             continue
-        r = tb["data"][0]
-        close, chg = num(r[i_c]), num(r[i_d])
-        if close and chg is not None:
-            return [close, round(chg / (close - chg) * 100, 4)]
+        v = _close_pct(tb["data"][0], i_c, i_d)
+        if v:
+            return v
+    return None
+
+
+def fetch_tpex(ymd):
+    """上櫃指數 收盤與漲跌%。最多等 TPEX_MAX 秒, 兩個來源誰先有當日數字用誰。
+
+    主來源:櫃買「指數日查詢」sectinx 的「櫃買指數」列 —— 收盤後就有。
+    備援:市場現況 highlight —— 公布得晚 (11/05 15:29 還查無資料), 原本只用這支,
+          15:xx 的班次「上櫃」就一定空白。11/03 兩支都是 345.52 / -23.72, 口徑一致。
+          主來源失敗 / 沒有當日資料時立刻抓; 主來源 TPEX_BACKUP_AFTER 秒沒回應時也同時開始抓。"""
+    t_end = time.monotonic() + TPEX_MAX
+    q = queue.Queue()
+
+    def launch(name, fn):
+        def work():
+            try:
+                q.put((name, fn(ymd, t_end), None))
+            except Exception as e:
+                q.put((name, None, e))
+        # daemon: 一邊已經有結果時, 還卡著的另一邊不會拖住程式結束
+        threading.Thread(target=work, daemon=True).start()
+
+    launch("sectinx", _tpex_sectinx)
+    pending, backup, err = 1, False, None
+    while pending:
+        left = t_end + 1 - time.monotonic()      # 多 1 秒: 讓連線層自己的逾時訊息先回來
+        if left <= 0:
+            break
+        try:
+            name, val, e = q.get(timeout=left if backup else min(left, TPEX_BACKUP_AFTER))
+        except queue.Empty:
+            name = val = e = None
+        else:
+            pending -= 1
+            if val:
+                return val
+            err = e or err
+            log(f"  櫃買 {name}: {e or '沒有當日的指數'}")
+        if not backup:
+            backup = True
+            pending += 1
+            launch("highlight", _tpex_highlight)
+    if err or pending:
+        raise err or TimeoutError(f"{TPEX_MAX} 秒內沒有回應")
     return None
 
 
