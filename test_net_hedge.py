@@ -50,7 +50,7 @@ def test_stuck_ones_are_replaced():
 
 
 def test_never_more_than_live():
-    r, sec, n, peak, _ = run(lambda i: (0.3, TimeoutError("x")))
+    r, sec, n, peak, _ = run(lambda i: (0.3, TimeoutError("x")), n=100)
     assert isinstance(r, TimeoutError) and peak == 6 and 1.9 < sec < 2.3, (r, sec, n, peak)
 
 
