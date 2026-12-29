@@ -1,6 +1,6 @@
 {
  "source": "TWSE",
- "updated_at": "2026-12-28",
+ "updated_at": "2026-12-29",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -101280,6 +101280,42 @@
    "ref_price": 416.75,
    "value": 1.246768,
    "type": "權"
+  },
+  {
+   "date": "2026/12/30",
+   "sid": "1707",
+   "name": "葡萄王",
+   "pre_close": 78.7,
+   "ref_price": 76.8,
+   "value": 1.9,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/30",
+   "sid": "2247",
+   "name": "汎德永業",
+   "pre_close": 207.5,
+   "ref_price": 202.5,
+   "value": 5.0,
+   "type": "息"
+  },
+  {
+   "date": "2026/12/30",
+   "sid": "6831",
+   "name": "邁科",
+   "pre_close": 218.0,
+   "ref_price": 216.43,
+   "value": 1.566434,
+   "type": "權"
+  },
+  {
+   "date": "2026/12/30",
+   "sid": "7631",
+   "name": "聚賢研發-創",
+   "pre_close": 99.8,
+   "ref_price": 97.81,
+   "value": 1.986552,
+   "type": "息"
   }
  ]
 }
