@@ -1,6 +1,6 @@
 {
  "source": "TWSE",
- "updated_at": "2026-12-29",
+ "updated_at": "2026-12-30",
  "months_fetched": 1,
  "failed_months": [],
  "records": [
@@ -101316,6 +101316,15 @@
    "ref_price": 97.81,
    "value": 1.986552,
    "type": "息"
+  },
+  {
+   "date": "2026/12/31",
+   "sid": "6885",
+   "name": "全福生技",
+   "pre_close": 23.35,
+   "ref_price": 23.04,
+   "value": 0.305938,
+   "type": "權"
   }
  ]
 }
