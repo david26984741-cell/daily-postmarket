@@ -11,7 +11,8 @@ LINE 官方帳號一次免費回覆最多 5 則訊息, 所以 10 張附圖合併
 import os, sys, argparse
 
 GROUPS = ["0", "1/2", "3/4", "56/78", "9"]   # 數字 = 附圖檔名的前綴; 斜線 = 換到下一排 (56/78 = 上排 5、6, 下排 7、8)
-WIDTH, WIDE, GAP, BG = 1700, 1400, 16, (43, 49, 58)   # 單欄的圖寬; 並排時每格的寬
+WIDTH, GAP, BG = 1700, 16, (43, 49, 58)        # 單欄: 圖寬、間隔、間隔顏色
+WIDE, WIDE_GAP, WIDE_BG = 1400, 36, (255, 255, 255)   # 並排: 每格寬、間隔 (白色粗線, 使用者要求, 才分得清楚四張表)
 
 
 def build(folder):
@@ -31,16 +32,16 @@ def build(folder):
         if not rows:
             continue
         cols = max(len(r) for r in rows)
-        cell = WIDTH if cols == 1 else WIDE
-        width = cell * cols + GAP * (cols - 1)
+        cell, gap, bg = (WIDTH, GAP, BG) if cols == 1 else (WIDE, WIDE_GAP, WIDE_BG)
+        width = cell * cols + gap * (cols - 1)
         rows = [[im.resize((cell, round(im.height * cell / im.width)), Image.LANCZOS) for im in r] for r in rows]
         heights = [max(im.height for im in r) for r in rows]
-        sheet = Image.new("RGB", (width, sum(heights) + GAP * (len(rows) - 1)), BG)
+        sheet = Image.new("RGB", (width, sum(heights) + gap * (len(rows) - 1)), bg)
         y = 0
         for r, h in zip(rows, heights):
             for i, im in enumerate(r):
-                sheet.paste(im, (i * (cell + GAP), y))
-            y += h + GAP
+                sheet.paste(im, (i * (cell + gap), y))
+            y += h + gap
         out.append((f"LINE_{k}.jpg", sheet))
     for fn, sheet in out:                 # 全部疊好才寫檔: 中途失敗就一張都不留
         sheet.save(os.path.join(folder, fn), quality=88)
