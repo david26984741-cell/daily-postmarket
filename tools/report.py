@@ -63,13 +63,14 @@ def build_text(date, names, gaps):
 SHOTS_DIR = os.environ.get("SHOTS_DIR", os.path.join(BASE, ".shots"))
 
 
-def collect_shots():
-    """回傳 [(檔名, bytes), ...],依檔名排序 (1_…5_ 前綴決定順序)。無圖則回空清單。"""
+def collect_shots(ext=".png"):
+    """回傳 [(檔名, bytes), ...],依檔名排序 (1_…5_ 前綴決定順序)。無圖則回空清單。
+    .png = 10 張附圖; .jpg = LINE 群組用的合併圖 (tools/line_images.py)。"""
     if not os.path.isdir(SHOTS_DIR):
         return []
     out = []
     for fn in sorted(os.listdir(SHOTS_DIR)):
-        if not fn.lower().endswith(".png"):
+        if not fn.lower().endswith(ext):
             continue
         path = os.path.join(SHOTS_DIR, fn)
         try:
@@ -115,7 +116,7 @@ def send(subject, body, text, shots=None):
     msg.set_content(text)
     msg.add_alternative(body, subtype="html")
     for fn, data in (shots or []):
-        msg.add_attachment(data, maintype="image", subtype="png", filename=fn)
+        msg.add_attachment(data, maintype="image", subtype="jpeg" if fn.endswith(".jpg") else "png", filename=fn)
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=120) as s:
         s.login(user, pwd)
         s.send_message(msg)
@@ -242,7 +243,7 @@ def main():
     if os.environ.get("DRY_RUN") == "1":
         print("\n[DRY_RUN] 不寄信")
         return
-    send(subject, build_html(date, names, gaps), text, shots)
+    send(subject, build_html(date, names, gaps), text, shots + collect_shots(".jpg"))
 
 
 if __name__ == "__main__":

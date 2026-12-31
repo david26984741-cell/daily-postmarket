@@ -89,6 +89,14 @@ def main():
     for f in pngs:
         print(f"  {f}  ({os.path.getsize(os.path.join(a.out, f)) // 1024} KB)")
 
+    # LINE 群組用的合併圖 (LINE_1~5.jpg)。失敗只是少了合併圖, 不影響 10 張附圖與寄信
+    try:
+        r = subprocess.run([py, os.path.join(TOOLS, "line_images.py"), "--dir", a.out], cwd=BASE, env=env, timeout=60)
+        if r.returncode:
+            print("::warning::LINE 合併圖沒有產生")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"::warning::LINE 合併圖沒有產生: {e}")
+
     gh_out = os.environ.get("GITHUB_OUTPUT")
     if gh_out:
         with open(gh_out, "a", encoding="utf-8") as f:
