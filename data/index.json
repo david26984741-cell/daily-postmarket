@@ -2565,7 +2565,7 @@
   "2014/01/02"
  ],
  "latest_date": "2026/12/31",
- "updated_at": "2026-12-31T23:37:28+08:00",
+ "updated_at": "2027-01-01T05:09:23+08:00",
  "stocks": [
   {
    "code": "CA",
@@ -25267,17 +25267,18 @@
    "txk": "ok (5 商品, 4 含夜盤)"
   },
   "2026/12/31": {
-   "options_foreign": "ok",
-   "options_dealer": "ok",
-   "foreign_fut_spot": "ok",
-   "large_opt": "ok",
-   "large_fut_txf": "ok",
-   "stocks": "ok (327 檔)",
-   "large_fut_index": "ok (26 契約)",
+   "options_foreign": "資料未更新",
+   "options_dealer": "資料未更新",
+   "foreign_fut_spot": "partial",
+   "large_opt": "資料未更新",
+   "large_fut_txf": "資料未更新",
+   "stocks": "資料未更新",
+   "large_fut_index": "資料未更新",
    "kline": "ok (355 檔)",
-   "fkline": "ok (296 檔 · 每日行情(全部))",
-   "txf": "ok",
-   "txk": "ok (5 商品, 4 含夜盤)"
+   "fkline": "資料未更新",
+   "txf": "error",
+   "txk": "no-data",
+   "retry": "large_trader,fkline,txf,txk"
   }
  }
 }
