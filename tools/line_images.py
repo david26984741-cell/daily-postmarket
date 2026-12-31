@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""把報告附圖由上往下疊成 LINE 群組用的照片 (LINE_1.jpg … LINE_5.jpg)。
+"""把報告附圖合併成 LINE 群組用的照片 (LINE_1.jpg … LINE_5.jpg)。
 
 LINE 官方帳號一次免費回覆最多 5 則訊息, 所以 10 張附圖合併成 5 張。
 由 report_images.py 在附圖產生後呼叫; report.py 把結果一起附在信裡, LINE 轉發程式只取 LINE_ 開頭的檔。
@@ -10,8 +10,8 @@ LINE 官方帳號一次免費回覆最多 5 則訊息, 所以 10 張附圖合併
 """
 import os, sys, argparse
 
-GROUPS = ["0", "12", "34", "5678", "9"]   # 數字 = 附圖檔名的前綴
-WIDTH, GAP, BG = 1700, 16, (43, 49, 58)
+GROUPS = ["0", "1/2", "3/4", "56/78", "9"]   # 數字 = 附圖檔名的前綴; 斜線 = 換到下一排 (56/78 = 上排 5、6, 下排 7、8)
+WIDTH, WIDE, GAP, BG = 1700, 1400, 16, (43, 49, 58)   # 單欄的圖寬; 並排時每格的寬
 
 
 def build(folder):
@@ -22,19 +22,25 @@ def build(folder):
             os.remove(os.path.join(folder, fn))
     out = []
     for k, group in enumerate(GROUPS, 1):
-        parts = []
-        for digit in group:
-            for fn in names:
-                if fn.startswith(digit + "_") and fn.lower().endswith(".png"):
-                    im = Image.open(os.path.join(folder, fn)).convert("RGB")
-                    parts.append(im.resize((WIDTH, round(im.height * WIDTH / im.width)), Image.LANCZOS))
-        if not parts:
+        rows = []
+        for digits in group.split("/"):
+            row = [Image.open(os.path.join(folder, fn)).convert("RGB") for d in digits for fn in names
+                   if fn.startswith(d + "_") and fn.lower().endswith(".png")]
+            if row:
+                rows.append(row)
+        if not rows:
             continue
-        sheet = Image.new("RGB", (WIDTH, sum(p.height for p in parts) + GAP * (len(parts) - 1)), BG)
+        cols = max(len(r) for r in rows)
+        cell = WIDTH if cols == 1 else WIDE
+        width = cell * cols + GAP * (cols - 1)
+        rows = [[im.resize((cell, round(im.height * cell / im.width)), Image.LANCZOS) for im in r] for r in rows]
+        heights = [max(im.height for im in r) for r in rows]
+        sheet = Image.new("RGB", (width, sum(heights) + GAP * (len(rows) - 1)), BG)
         y = 0
-        for p in parts:
-            sheet.paste(p, (0, y))
-            y += p.height + GAP
+        for r, h in zip(rows, heights):
+            for i, im in enumerate(r):
+                sheet.paste(im, (i * (cell + GAP), y))
+            y += h + GAP
         out.append((f"LINE_{k}.jpg", sheet))
     for fn, sheet in out:                 # 全部疊好才寫檔: 中途失敗就一張都不留
         sheet.save(os.path.join(folder, fn), quality=88)
